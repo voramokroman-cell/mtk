@@ -1,0 +1,13 @@
+[package]
+name = "molotok"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = "0.31"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+rfd = "0.15"
+arboard = "3.4"
+lopdf = "0.34"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
