@@ -162,6 +162,7 @@ fn split_paragraph_inner(doc: &mut DocumentState) {
         runs: right_runs,
         align: TextAlign::Left,
         role: BlockRole::Body,
+        first_line_mm: 0.0,
     };
     norm_runs(&mut np);
     doc.blocks.insert(idx + 1, DocBlock::Para(np));

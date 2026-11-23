@@ -58,12 +58,33 @@ pub struct PageGeometry {
 
 impl PageGeometry {
     pub fn a4() -> Self {
-        Self { width_mm: 210.0, height_mm: 297.0, margin_top_mm: 20.0, margin_bottom_mm: 20.0, margin_left_mm: 25.0, margin_right_mm: 15.0 }
+        Self {
+            width_mm: 210.0,
+            height_mm: 297.0,
+            margin_top_mm: 20.0,
+            margin_bottom_mm: 20.0,
+            margin_left_mm: 25.0,
+            margin_right_mm: 15.0,
+        }
     }
     pub fn for_page(&self, page: usize, landscape: &[usize]) -> Self {
-        if landscape.contains(&page) { Self { width_mm: self.height_mm, height_mm: self.width_mm, ..self.clone() } } else { self.clone() }
+        if landscape.contains(&page) {
+            Self {
+                width_mm: self.height_mm,
+                height_mm: self.width_mm,
+                ..self.clone()
+            }
+        } else {
+            self.clone()
+        }
     }
-    pub fn format_label(&self) -> String { format!("{}x{}", self.width_mm.round() as i32, self.height_mm.round() as i32) }
+    pub fn format_label(&self) -> String {
+        format!(
+            "{}x{}",
+            self.width_mm.round() as i32,
+            self.height_mm.round() as i32
+        )
+    }
 }
 
 pub struct DocumentState {
@@ -85,19 +106,47 @@ impl DocumentState {
             title: "New.mtk".into(),
             geom: PageGeometry::a4(),
             blocks: vec![DocBlock::Para(Paragraph {
-                runs: vec![TextRun { text: "MTK".into(), bold: false, italic: false, font_size_pt: 14.0, font_name: "PT Astra Serif".into() }],
+                runs: vec![TextRun {
+                    text: "MTK".into(),
+                    bold: false,
+                    italic: false,
+                    font_size_pt: 14.0,
+                    font_name: "PT Astra Serif".into(),
+                }],
                 align: TextAlign::Left,
                 role: BlockRole::Body,
                 first_line_mm: 0.0,
             })],
-            cursor_block: 0, cursor_char: 0, anchor: None, landscape_pages: Vec::new(), page_breaks: Vec::new(), undo_stack: Vec::new(), show_margin_guides: true,
+            cursor_block: 0,
+            cursor_char: 0,
+            anchor: None,
+            landscape_pages: Vec::new(),
+            page_breaks: Vec::new(),
+            undo_stack: Vec::new(),
+            show_margin_guides: true,
         }
     }
     pub fn push_undo(&mut self) {
-        if self.undo_stack.len() >= 50 { self.undo_stack.remove(0); }
-        self.undo_stack.push((self.geom.clone(), self.blocks.clone(), self.landscape_pages.clone(), self.page_breaks.clone()));
+        if self.undo_stack.len() >= 50 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push((
+            self.geom.clone(),
+            self.blocks.clone(),
+            self.landscape_pages.clone(),
+            self.page_breaks.clone(),
+        ));
     }
     pub fn undo(&mut self) -> bool {
-        if let Some((g, b, lp, pb)) = self.undo_stack.pop() { self.page_breaks = pb; self.landscape_pages = lp; self.geom = g; self.blocks = b; self.anchor = None; true } else { false }
+        if let Some((g, b, lp, pb)) = self.undo_stack.pop() {
+            self.page_breaks = pb;
+            self.landscape_pages = lp;
+            self.geom = g;
+            self.blocks = b;
+            self.anchor = None;
+            true
+        } else {
+            false
+        }
     }
 }

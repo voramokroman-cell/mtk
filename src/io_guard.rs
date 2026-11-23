@@ -107,6 +107,7 @@ pub fn open_legacy_doc(data: &[u8]) -> Result<DocumentState, String> {
                 }],
                 align: TextAlign::Left,
                 role: BlockRole::Body,
+                first_line_mm: 0.0,
             })
         })
         .collect();

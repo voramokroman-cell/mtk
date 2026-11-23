@@ -154,9 +154,9 @@ pub fn draw_home_hub(
                                 0,
                             );
                             let stroke = if hov {
-                                Stroke::new(1.5, acc)
+                                Stroke::new(1.5_f32, acc)
                             } else {
-                                Stroke::new(1.0, Color32::from_rgb(218, 224, 232))
+                                Stroke::new(1.0_f32, Color32::from_rgb(218, 224, 232))
                             };
                             ui.painter().rect_stroke(
                                 r,

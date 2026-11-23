@@ -11,43 +11,115 @@ const SIZES: &[f32] = &[10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ToolCmd {
-    GoHome, NewTab, CloseTab(usize), SwitchTab(usize), OpenFile, CloseDoc,
-    Save, SaveAs, ExportPdf, InsertImg, TogglePdfMode(bool), ToggleGost,
-    RotateActivePage, MergeToPdf,
+    GoHome,
+    NewTab,
+    CloseTab(usize),
+    SwitchTab(usize),
+    OpenFile,
+    CloseDoc,
+    Save,
+    SaveAs,
+    ExportPdf,
+    InsertImg,
+    TogglePdfMode(bool),
+    ToggleGost,
+    RotateActivePage,
+    MergeToPdf,
 }
 
-pub struct ToolbarState { pub font_idx: usize, pub size_pt: f32, pub is_pdf_mode: bool, pub show_settings: bool }
-impl Default for ToolbarState { fn default() -> Self { Self { font_idx: 0, size_pt: 14.0, is_pdf_mode: false, show_settings: false } } }
+pub struct ToolbarState {
+    pub font_idx: usize,
+    pub size_pt: f32,
+    pub is_pdf_mode: bool,
+    pub show_settings: bool,
+}
+impl Default for ToolbarState {
+    fn default() -> Self {
+        Self {
+            font_idx: 0,
+            size_pt: 14.0,
+            is_pdf_mode: false,
+            show_settings: false,
+        }
+    }
+}
 fn dim_btn(ui: &mut egui::Ui, label: &str, tip: &str) {
-    ui.add(egui::Button::new(egui::RichText::new(label).color(Color32::from_gray(165))).fill(Color32::from_rgb(245, 246, 248)).stroke(Stroke::new(1.0, Color32::from_rgb(225, 228, 233)))).on_hover_text(tip);
+    ui.add(
+        egui::Button::new(egui::RichText::new(label).color(Color32::from_gray(165)))
+            .fill(Color32::from_rgb(245, 246, 248))
+            .stroke(Stroke::new(1.0, Color32::from_rgb(225, 228, 233))),
+    )
+    .on_hover_text(tip);
 }
 
 fn toggle_first_line_indent(doc: &mut DocumentState) {
     doc.push_undo();
-    let (b0, b1) = selection_bounds(doc).map(|((a, _), (b, _))| (a, b)).unwrap_or((doc.cursor_block, doc.cursor_block));
-    let next = match doc.blocks.get(b0) { Some(DocBlock::Para(p)) if p.first_line_mm > 0.5 => 0.0, _ => 12.5 };
-    for idx in b0..=b1 { if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(idx) { p.first_line_mm = next; } }
+    let (b0, b1) = selection_bounds(doc)
+        .map(|((a, _), (b, _))| (a, b))
+        .unwrap_or((doc.cursor_block, doc.cursor_block));
+    let next = match doc.blocks.get(b0) {
+        Some(DocBlock::Para(p)) if p.first_line_mm > 0.5 => 0.0,
+        _ => 12.5,
+    };
+    for idx in b0..=b1 {
+        if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(idx) {
+            p.first_line_mm = next;
+        }
+    }
 }
-pub fn draw_toolbar(ctx: &egui::Context, tabs: &[String], active_tab: usize, doc: &mut DocumentState, st: &mut ToolbarState) -> Option<ToolCmd> {
+pub fn draw_toolbar(
+    ctx: &egui::Context,
+    tabs: &[String],
+    active_tab: usize,
+    doc: &mut DocumentState,
+    st: &mut ToolbarState,
+) -> Option<ToolCmd> {
     let mut cmd = None;
-    egui::TopBottomPanel::top("tabs_bar").frame(egui::Frame::NONE.fill(Color32::from_rgb(240, 242, 245)).inner_margin(egui::Margin::symmetric(8, 4))).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            if ui.button("⌂").on_hover_text("На стартовый экран").clicked() { cmd = Some(ToolCmd::GoHome); }
-            ui.add_space(4.0);
-            for (i, title) in tabs.iter().enumerate() {
-                let act = i == active_tab;
-                let fill = if act { Color32::WHITE } else { Color32::TRANSPARENT };
-                let stroke = if act { Stroke::new(1.0, Color32::from_rgb(215, 220, 228)) } else { Stroke::NONE };
-                egui::Frame::NONE.fill(fill).stroke(stroke).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(act, title).clicked() { cmd = Some(ToolCmd::SwitchTab(i)); }
-                        if tabs.len() > 1 && ui.small_button("×").clicked() { cmd = Some(ToolCmd::CloseTab(i)); }
-                    });
-                });
-            }
-            if ui.button("+").on_hover_text("Новая вкладка").clicked() { cmd = Some(ToolCmd::NewTab); }
+    egui::TopBottomPanel::top("tabs_bar")
+        .frame(
+            egui::Frame::NONE
+                .fill(Color32::from_rgb(240, 242, 245))
+                .inner_margin(egui::Margin::symmetric(8, 4)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("⌂").on_hover_text("На стартовый экран").clicked() {
+                    cmd = Some(ToolCmd::GoHome);
+                }
+                ui.add_space(4.0);
+                for (i, title) in tabs.iter().enumerate() {
+                    let act = i == active_tab;
+                    let fill = if act {
+                        Color32::WHITE
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let stroke = if act {
+                        Stroke::new(1.0, Color32::from_rgb(215, 220, 228))
+                    } else {
+                        Stroke::NONE
+                    };
+                    egui::Frame::NONE
+                        .fill(fill)
+                        .stroke(stroke)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if ui.selectable_label(act, title).clicked() {
+                                    cmd = Some(ToolCmd::SwitchTab(i));
+                                }
+                                if tabs.len() > 1 && ui.small_button("×").clicked() {
+                                    cmd = Some(ToolCmd::CloseTab(i));
+                                }
+                            });
+                        });
+                }
+                if ui.button("+").on_hover_text("Новая вкладка").clicked() {
+                    cmd = Some(ToolCmd::NewTab);
+                }
+            });
         });
-    });
     egui::TopBottomPanel::top("menu_bar").frame(egui::Frame::NONE.fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(225, 228, 234))).inner_margin(egui::Margin::symmetric(10, 5))).show(ctx, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Файл", |ui| {
@@ -109,10 +181,17 @@ pub fn draw_toolbar(ctx: &egui::Context, tabs: &[String], active_tab: usize, doc
         });
     });
     if st.show_settings {
-        egui::Window::new("Параметры листа").open(&mut st.show_settings).resizable(false).show(ctx, |ui| {
-            for &k in ALL_STANDARDS { if ui.button(k.title()).clicked() { apply_gost(doc, k); } }
-            ui.checkbox(&mut doc.show_margin_guides, "Показывать линии полей");
-        });
+        egui::Window::new("Параметры листа")
+            .open(&mut st.show_settings)
+            .resizable(false)
+            .show(ctx, |ui| {
+                for &k in ALL_STANDARDS {
+                    if ui.button(k.title()).clicked() {
+                        apply_gost(doc, k);
+                    }
+                }
+                ui.checkbox(&mut doc.show_margin_guides, "Показывать линии полей");
+            });
     }
     cmd
 }

@@ -67,6 +67,7 @@ pub fn save_document(doc: &DocumentState, path: &Path) -> Result<(), String> {
                     TextAlign::Left => "L",
                     TextAlign::Center => "C",
                     TextAlign::Right => "R",
+                    TextAlign::Justify => "J",
                 };
                 let rl = if p.role == BlockRole::Heading {
                     "H"
@@ -134,6 +135,7 @@ pub fn open_document(path: &Path) -> Result<DocumentState, String> {
                     }],
                     align: TextAlign::Left,
                     role: BlockRole::Body,
+                    first_line_mm: 0.0,
                 })
             })
             .collect();
@@ -199,6 +201,7 @@ pub fn open_document(path: &Path) -> Result<DocumentState, String> {
             let align = match p.get(1).copied() {
                 Some("C") => TextAlign::Center,
                 Some("R") => TextAlign::Right,
+                Some("J") => TextAlign::Justify,
                 _ => TextAlign::Left,
             };
             let role = if p.get(2) == Some(&"H") {
@@ -228,8 +231,12 @@ pub fn open_document(path: &Path) -> Result<DocumentState, String> {
                     font_name: "PT Astra Serif".into(),
                 });
             }
-            doc.blocks
-                .push(DocBlock::Para(Paragraph { runs, align, role }));
+            doc.blocks.push(DocBlock::Para(Paragraph {
+                runs,
+                align,
+                role,
+                first_line_mm: 0.0,
+            }));
         } else if p.first() == Some(&"I") {
             let ip: Vec<&str> = line.splitn(8, '|').collect();
             if ip.len() == 8 {
@@ -532,6 +539,7 @@ fn open_docx(path: &Path) -> Result<DocumentState, String> {
                         };
                         doc.blocks.push(DocBlock::Para(Paragraph {
                             runs: std::mem::take(&mut runs),
+                            first_line_mm: 0.0,
                             align,
                             role,
                         }));
@@ -728,6 +736,7 @@ fn open_odt(path: &Path) -> Result<DocumentState, String> {
                         } else {
                             BlockRole::Body
                         },
+                        first_line_mm: 0.0,
                     }));
                     in_p = false;
                 }
