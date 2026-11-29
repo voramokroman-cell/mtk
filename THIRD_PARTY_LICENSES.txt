@@ -1,0 +1,66 @@
+================================================================================
+THIRD-PARTY SOFTWARE AND FONT NOTICES — MOLOTOK
+================================================================================
+
+This distribution includes open-source Rust crates and libre fonts licensed
+under MIT, Apache-2.0, and SIL Open Font License 1.1.
+
+--------------------------------------------------------------------------------
+1. INCLUDED RUST CRATES
+--------------------------------------------------------------------------------
+- eframe / egui (MIT OR Apache-2.0) — https://github.com
+- lopdf (MIT) — https://github.com
+- quick-xml (MIT) — https://github.com
+- zip (MIT) — https://github.com
+- image (MIT OR Apache-2.0) — https://github.com
+- ab_glyph (Apache-2.0) — https://github.com
+- rfd (MIT) — https://github.com
+- arboard (MIT OR Apache-2.0) — https://github.com
+
+--------------------------------------------------------------------------------
+2. EMBEDDED FONTS
+--------------------------------------------------------------------------------
+- PT Astra Serif, PT Astra Sans, PT Mono (Paratype)
+  Licensed under SIL Open Font License (OFL) Version 1.1.
+
+================================================================================
+MIT LICENSE
+================================================================================
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+APACHE LICENSE, VERSION 2.0 (SUMMARY)
+================================================================================
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+these files except in compliance with the License. You may obtain a copy of
+the License at http://apache.org
+
+Unless required by applicable law or agreed to in writing, software distributed
+under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+
+================================================================================
+SIL OPEN FONT LICENSE (OFL), VERSION 1.1 (SUMMARY)
+================================================================================
+The Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license permits free use, study, modification, and redistribution of the
+fonts, provided that the fonts are not sold by themselves and any derivative
+works do not use the Reserved Font Names without permission.
+Full text: https://sil.org

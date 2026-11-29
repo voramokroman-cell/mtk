@@ -1967,6 +1967,7 @@ dependencies = [
 name = "molotok"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "arboard",
  "eframe",
  "image",

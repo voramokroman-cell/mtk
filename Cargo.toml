@@ -11,3 +11,11 @@ rfd = "0.15"
 arboard = "3.4"
 lopdf = "0.34"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+ab_glyph = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

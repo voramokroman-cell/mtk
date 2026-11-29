@@ -1,4 +1,7 @@
-use crate::model::{BlockRole, DocBlock, DocumentState, ImageBlock, Paragraph, TextAlign, TextRun};
+use crate::model::{
+    next_image_id, BlockRole, DocBlock, DocumentState, ImageBlock, Paragraph, TextAlign, TextRun,
+};
+use std::sync::Arc;
 
 fn norm_runs(p: &mut Paragraph) {
     let mut out: Vec<TextRun> = Vec::new();
@@ -73,6 +76,7 @@ fn insert_single_line(doc: &mut DocumentState, line: &str) {
     if line.is_empty() {
         return;
     }
+    doc.ensure_text_cursor();
     let Some(DocBlock::Para(p)) = doc.blocks.get_mut(doc.cursor_block) else {
         return;
     };
@@ -124,6 +128,7 @@ pub fn insert_text(doc: &mut DocumentState, t: &str) {
     }
 }
 fn split_paragraph_inner(doc: &mut DocumentState) {
+    doc.ensure_text_cursor();
     let idx = doc.cursor_block;
     let ch_pos = doc.cursor_char;
     let Some(DocBlock::Para(p)) = doc.blocks.get_mut(idx) else {
@@ -139,19 +144,13 @@ fn split_paragraph_inner(doc: &mut DocumentState) {
         } else {
             let cut = ch_pos - pos;
             let ch: Vec<char> = r.text.chars().collect();
-            let (lt, rt): (String, String) =
-                (ch[..cut].iter().collect(), ch[cut..].iter().collect());
+            let lt: String = ch.iter().take(cut).collect();
+            let rt: String = ch.iter().skip(cut).collect();
             if !lt.is_empty() {
-                left_runs.push(TextRun {
-                    text: lt,
-                    ..r.clone()
-                });
+                left_runs.push(TextRun { text: lt, ..r.clone() });
             }
             if !rt.is_empty() {
-                right_runs.push(TextRun {
-                    text: rt,
-                    ..r.clone()
-                });
+                right_runs.push(TextRun { text: rt, ..r.clone() });
             }
         }
         pos += len;
@@ -172,18 +171,13 @@ fn split_paragraph_inner(doc: &mut DocumentState) {
 }
 
 pub fn split_paragraph_on_enter(doc: &mut DocumentState) {
-    if doc.cursor_block >= doc.blocks.len() {
-        return;
-    }
+    doc.ensure_text_cursor();
     doc.push_undo();
     delete_selection(doc);
     split_paragraph_inner(doc);
 }
 pub fn backspace_action(doc: &mut DocumentState) {
-    if doc.blocks.is_empty() {
-        return;
-    }
-    doc.cursor_block = doc.cursor_block.min(doc.blocks.len() - 1);
+    doc.ensure_text_cursor();
     doc.push_undo();
     if has_selection(doc) {
         delete_selection(doc);
@@ -253,10 +247,7 @@ pub fn delete_selection(doc: &mut DocumentState) {
             } else if pos < c0 {
                 let txt: String = r.text.chars().take(c0 - pos).collect();
                 if !txt.is_empty() {
-                    left_runs.push(TextRun {
-                        text: txt,
-                        ..r.clone()
-                    });
+                    left_runs.push(TextRun { text: txt, ..r.clone() });
                 }
             }
             pos += len;
@@ -271,10 +262,7 @@ pub fn delete_selection(doc: &mut DocumentState) {
             } else if pos + len > c1 {
                 let txt: String = r.text.chars().skip(c1 - pos).collect();
                 if !txt.is_empty() {
-                    right_runs.push(TextRun {
-                        text: txt,
-                        ..r.clone()
-                    });
+                    right_runs.push(TextRun { text: txt, ..r.clone() });
                 }
             }
             pos += len;
@@ -285,10 +273,7 @@ pub fn delete_selection(doc: &mut DocumentState) {
     }
     left_runs.extend(right_runs);
     if left_runs.is_empty() {
-        left_runs.push(TextRun {
-            text: String::new(),
-            ..fallback
-        });
+        left_runs.push(TextRun { text: String::new(), ..fallback });
     }
     if let Some(DocBlock::Para(p0)) = doc.blocks.get_mut(b0) {
         p0.runs = left_runs;
@@ -311,12 +296,7 @@ pub fn copy_selection(doc: &DocumentState) {
                 if idx == b0 { c0.min(tot) } else { 0 },
                 if idx == b1 { c1.min(tot) } else { tot },
             );
-            lines.push(
-                full.chars()
-                    .skip(s)
-                    .take(e.saturating_sub(s))
-                    .collect::<String>(),
-            );
+            lines.push(full.chars().skip(s).take(e.saturating_sub(s)).collect::<String>());
         }
     }
     if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -342,6 +322,7 @@ pub fn paste_clipboard(doc: &mut DocumentState) {
         let h_mm = w_mm * (h as f32 / w as f32);
         doc.push_undo();
         doc.blocks.push(DocBlock::Img(ImageBlock {
+            id: next_image_id(),
             page: 0,
             x_mm: 30.0,
             y_mm: 55.0,
@@ -349,10 +330,12 @@ pub fn paste_clipboard(doc: &mut DocumentState) {
             h_mm,
             width_px: w,
             height_px: h,
-            rgba: im.bytes.into_owned(),
+            rgba: Arc::new(im.bytes.clone().into_owned()), orig_rgba: Arc::new(im.bytes.into_owned()),
+is_stamp: false, brightness: 0.0, contrast: 1.0, opacity: 1.0, tint_blue: false,
         }));
     }
 }
+
 fn apply_run_style(
     r: &mut TextRun,
     font: &Option<String>,
@@ -360,18 +343,10 @@ fn apply_run_style(
     toggle_bold: bool,
     toggle_italic: bool,
 ) {
-    if let Some(ref f) = font {
-        r.font_name = f.clone();
-    }
-    if let Some(sz) = pt {
-        r.font_size_pt = sz;
-    }
-    if toggle_bold {
-        r.bold = !r.bold;
-    }
-    if toggle_italic {
-        r.italic = !r.italic;
-    }
+    if let Some(ref f) = font { r.font_name = f.clone(); }
+    if let Some(sz) = pt { r.font_size_pt = sz; }
+    if toggle_bold { r.bold = !r.bold; }
+    if toggle_italic { r.italic = !r.italic; }
 }
 
 pub fn style_selection(
@@ -390,22 +365,13 @@ pub fn style_selection(
                     let cut = doc.cursor_char - pos;
                     let ch: Vec<char> = r.text.chars().collect();
                     if cut > 0 {
-                        out.push(TextRun {
-                            text: ch[..cut].iter().collect(),
-                            ..r.clone()
-                        });
+                        out.push(TextRun { text: ch.iter().take(cut).collect(), ..r.clone() });
                     }
-                    let mut mid = TextRun {
-                        text: String::new(),
-                        ..r.clone()
-                    };
+                    let mut mid = TextRun { text: String::new(), ..r.clone() };
                     apply_run_style(&mut mid, &font, pt, toggle_bold, toggle_italic);
                     out.push(mid);
                     if cut < len {
-                        out.push(TextRun {
-                            text: ch[cut..].iter().collect(),
-                            ..r.clone()
-                        });
+                        out.push(TextRun { text: ch.iter().skip(cut).collect(), ..r.clone() });
                     }
                     done = true;
                 } else {
@@ -413,56 +379,34 @@ pub fn style_selection(
                 }
                 pos += len;
             }
-            if done {
-                p.runs = out;
-            }
+            if done { p.runs = out; }
         }
         return;
     };
     doc.push_undo();
     for idx in b0..=b1 {
-        let Some(DocBlock::Para(p)) = doc.blocks.get_mut(idx) else {
-            continue;
-        };
+        let Some(DocBlock::Para(p)) = doc.blocks.get_mut(idx) else { continue; };
         let tot: usize = p.runs.iter().map(|r| r.text.chars().count()).sum();
         let (s0, s1) = (
             if idx == b0 { c0.min(tot) } else { 0 },
             if idx == b1 { c1.min(tot) } else { tot },
         );
-        if s0 >= s1 {
-            continue;
-        }
+        if s0 >= s1 { continue; }
         let (mut out, mut pos) = (Vec::new(), 0usize);
         for r in &p.runs {
             let len = r.text.chars().count();
             let (rs, re) = (pos, pos + len);
             pos = re;
-            if re <= s0 || rs >= s1 {
-                out.push(r.clone());
-                continue;
-            }
+            if re <= s0 || rs >= s1 { out.push(r.clone()); continue; }
             let (a, b) = (s0.max(rs) - rs, s1.min(re) - rs);
             let ch: Vec<char> = r.text.chars().collect();
-            if a > 0 {
-                out.push(TextRun {
-                    text: ch[..a].iter().collect(),
-                    ..r.clone()
-                });
-            }
+            if a > 0 { out.push(TextRun { text: ch.iter().take(a).collect(), ..r.clone() }); }
             if a < b {
-                let mut st = TextRun {
-                    text: ch[a..b].iter().collect(),
-                    ..r.clone()
-                };
+                let mut st = TextRun { text: ch.iter().skip(a).take(b - a).collect(), ..r.clone() };
                 apply_run_style(&mut st, &font, pt, toggle_bold, toggle_italic);
                 out.push(st);
             }
-            if b < len {
-                out.push(TextRun {
-                    text: ch[b..].iter().collect(),
-                    ..r.clone()
-                });
-            }
+            if b < len { out.push(TextRun { text: ch.iter().skip(b).collect(), ..r.clone() }); }
         }
         p.runs = out;
         norm_runs(p);
@@ -478,22 +422,16 @@ pub fn set_role_for_selection(doc: &mut DocumentState, role: BlockRole, align: T
         if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(idx) {
             p.role = role;
             p.align = align;
-            for r in &mut p.runs {
-                r.bold = role == BlockRole::Heading;
-            }
+            for r in &mut p.runs { r.bold = role == BlockRole::Heading; }
             norm_runs(p);
         }
     }
 }
 
 pub fn move_cursor(doc: &mut DocumentState, dx: i32, dy: i32, shift: bool) {
-    if doc.blocks.is_empty() {
-        return;
-    }
+    doc.ensure_text_cursor();
     if shift {
-        if doc.anchor.is_none() {
-            doc.anchor = Some((doc.cursor_block, doc.cursor_char));
-        }
+        if doc.anchor.is_none() { doc.anchor = Some((doc.cursor_block, doc.cursor_char)); }
     } else {
         doc.anchor = None;
     }
