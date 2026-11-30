@@ -1,4 +1,4 @@
-use crate::io_guard::decode_text_smart;
+﻿use crate::io_guard::decode_text_smart;
 use crate::model::{
     next_image_id, BlockRole, DocBlock, DocumentState, ImageBlock, PageGeometry, Paragraph,
     TableBlock, TextAlign, TextRun,
@@ -222,7 +222,7 @@ fn parse_runs_str(raw: &str) -> Vec<TextRun> {
 
 pub fn decode_zip_image(bytes: &[u8], x_mm: f32, y_mm: f32, max_w: f32) -> Option<DocBlock> {
     let mut img = image::load_from_memory(bytes).ok()?;
-    if img.width() > 900 || img.height() > 900 { img = img.resize(900, 900, image::imageops::FilterType::Triangle); }
+    if img.width() > 1500 || img.height() > 1500 { img = img.resize(1500, 1500, image::imageops::FilterType::Triangle); }
     let rgba = img.to_rgba8();
     let (w, h) = (rgba.width() as usize, rgba.height() as usize);
     let w_mm = (w as f32 * 0.264).clamp(15.0, max_w);

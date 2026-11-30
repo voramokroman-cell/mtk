@@ -1,4 +1,4 @@
-use crate::clipboard::{
+﻿use crate::clipboard::{
     backspace_action, copy_selection, delete_selection, has_selection, insert_text, move_cursor,
     paste_clipboard, selection_for_block, split_paragraph_on_enter, style_selection,
 };
@@ -15,9 +15,10 @@ pub struct Artist {
     pub drag_margin: Option<u8>,
     pub drag_text: bool,
     pub active_page: usize,
-pub scroll_to_page: Option<usize>,
+    pub scroll_to_page: Option<usize>,
     pub zoom_mul: f32,
     pub last_sheets: Vec<MtkSheet>,
+    pub layout_dirty: bool,
     pub drag_redact: Option<(usize, Pos2, Pos2)>,
 }
 
@@ -30,10 +31,10 @@ impl Default for Artist {
             drag_margin: None,
             drag_text: false,
             active_page: 0,
-scroll_to_page: None,
-
+            scroll_to_page: None,
             zoom_mul: 1.0,
             last_sheets: Vec::new(),
+            layout_dirty: true,
             drag_redact: None,
         }
     }
@@ -47,7 +48,24 @@ impl Artist {
         self.drag_text = false;
         self.active_page = 0;
         self.last_sheets.clear();
+        self.layout_dirty = true;
         self.drag_redact = None;
+    }
+
+    pub fn invalidate_layout(&mut self) {
+        self.layout_dirty = true;
+    }
+
+    pub fn ensure_sheets<'a>(&'a mut self, ctx: &egui::Context, doc: &DocumentState) -> &'a [MtkSheet] {
+        if self.layout_dirty || self.last_sheets.is_empty() {
+            let m_fn = |ch: char, pt: f32, bold: bool, italic: bool, fname: &str| -> f32 {
+                let fid = font_id(fname, pt * (10.0 / 2.8346), bold, italic);
+                ctx.fonts(|f| f.glyph_width(&fid, ch)) / 10.0
+            };
+            self.last_sheets = build_mtk_sheets(doc, &m_fn);
+            self.layout_dirty = false;
+        }
+        &self.last_sheets
     }
 
     pub fn draw_canvas(&mut self, ctx: &egui::Context, doc: &mut DocumentState, redact_mode: bool) {
@@ -78,7 +96,10 @@ impl Artist {
                         .corner_radius(6.0)
                         .inner_margin(6.0)
                         .show(ui, |ui| {
-                            ui.colored_label(Color32::from_rgb(190, 35, 35), "! \u{041A}\u{0430}\u{0440}\u{0442}\u{0438}\u{043D}\u{043A}\u{0430} \u{0432}\u{044B}\u{0445}\u{043E}\u{0434}\u{0438}\u{0442} \u{0437}\u{0430} \u{0433}\u{0440}\u{0430}\u{043D}\u{0438}\u{0446}\u{044B} \u{043F}\u{043E}\u{043B}\u{0435}\u{0439}");
+                            ui.colored_label(
+                                Color32::from_rgb(190, 35, 35),
+                                "! Картинка выходит за границы полей",
+                            );
                         });
                 });
         }
@@ -91,6 +112,7 @@ impl Artist {
             let factor = if scroll_y > 0.0 { 1.1 } else { 0.9 };
             self.zoom_mul = (self.zoom_mul * factor).clamp(0.45, 2.5);
         }
+
         if !ctx.wants_keyboard_input() {
             let evs = ctx.input(|i| i.events.clone());
             for ev in evs {
@@ -100,6 +122,7 @@ impl Artist {
                             doc.push_undo();
                             delete_selection(doc);
                             insert_text(doc, &t);
+                            self.layout_dirty = true;
                         }
                     }
                     egui::Event::Copy => copy_selection(doc),
@@ -108,6 +131,7 @@ impl Artist {
                             doc.push_undo();
                             copy_selection(doc);
                             delete_selection(doc);
+                            self.layout_dirty = true;
                         }
                     }
                     egui::Event::Paste(t) => {
@@ -118,37 +142,36 @@ impl Artist {
                         } else {
                             paste_clipboard(doc);
                         }
+                        self.layout_dirty = true;
                     }
                     egui::Event::Key { key, pressed: true, modifiers, .. } => match key {
                         Key::Escape => { self.selected_img = None; }
-                        Key::Enter => split_paragraph_on_enter(doc),
-                        Key::Backspace => backspace_action(doc),
+                        Key::Enter => { split_paragraph_on_enter(doc); self.layout_dirty = true; }
+                        Key::Backspace => { backspace_action(doc); self.layout_dirty = true; }
                         Key::Delete => {
                             if let Some(bi) = self.selected_img.take() {
                                 if bi < doc.blocks.len() {
                                     doc.push_undo();
                                     doc.blocks.remove(bi);
+                                    self.layout_dirty = true;
                                 }
                             } else if has_selection(doc) {
                                 doc.push_undo();
                                 delete_selection(doc);
+                                self.layout_dirty = true;
                             }
                         }
                         Key::ArrowLeft => move_cursor(doc, -1, 0, modifiers.shift),
                         Key::ArrowRight => move_cursor(doc, 1, 0, modifiers.shift),
                         Key::ArrowUp => move_cursor(doc, 0, -1, modifiers.shift),
                         Key::ArrowDown => move_cursor(doc, 0, 1, modifiers.shift),
-                        Key::Z if modifiers.command => { doc.undo(); }
+                        Key::Z if modifiers.command => { doc.undo(); self.layout_dirty = true; }
                         Key::C if modifiers.command => copy_selection(doc),
-                        Key::V if modifiers.command => paste_clipboard(doc),
-                        Key::B if modifiers.command => style_selection(doc, None, None, true, false),
-                        Key::I if modifiers.command => style_selection(doc, None, None, false, true),
-                        Key::Plus | Key::Equals if modifiers.command => {
-                            self.zoom_mul = (self.zoom_mul * 1.1).clamp(0.45, 2.5);
-                        }
-                        Key::Minus if modifiers.command => {
-                            self.zoom_mul = (self.zoom_mul * 0.9).clamp(0.45, 2.5);
-                        }
+                        Key::V if modifiers.command => { paste_clipboard(doc); self.layout_dirty = true; }
+                        Key::B if modifiers.command => { style_selection(doc, None, None, true, false); self.layout_dirty = true; }
+                        Key::I if modifiers.command => { style_selection(doc, None, None, false, true); self.layout_dirty = true; }
+                        Key::Plus | Key::Equals if modifiers.command => { self.zoom_mul = (self.zoom_mul * 1.1).clamp(0.45, 2.5); }
+                        Key::Minus if modifiers.command => { self.zoom_mul = (self.zoom_mul * 0.9).clamp(0.45, 2.5); }
                         Key::Num0 if modifiers.command => { self.zoom_mul = 1.0; }
                         Key::A if modifiers.command => {
                             if !doc.blocks.is_empty() {
@@ -164,6 +187,8 @@ impl Artist {
                 }
             }
         }
+        let sheets = self.ensure_sheets(ctx, doc).to_vec();
+
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::from_rgb(232, 236, 243)))
             .show(ctx, |ui| {
@@ -173,12 +198,6 @@ impl Artist {
                     .show(ui, |ui| {
                         let base_zoom = ((ui.available_width() - 48.0) / 210.0).clamp(2.3, 4.2);
                         let zoom = (base_zoom * self.zoom_mul).clamp(1.1, 8.0);
-                        let m_fn = |ch: char, pt: f32, bold: bool, italic: bool, fname: &str| -> f32 {
-                            let fid = font_id(fname, pt * (10.0 / 2.8346), bold, italic);
-                            ui.fonts(|f| f.glyph_width(&fid, ch)) / 10.0
-                        };
-                        let sheets = build_mtk_sheets(doc, &m_fn);
-                        self.last_sheets = sheets.clone();
                         let q_chars: Vec<char> = doc.search_query.to_lowercase().chars().collect();
                         let clip = ui.clip_rect();
                         let ptr = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
@@ -190,9 +209,10 @@ impl Artist {
 
                         let mut hit_anything = false;
                         let mut drag_just_ended = false;
-                        let _hit_img_hover = false;
                         if released || !down {
-                            if self.drag_img.is_some() || self.drag_margin.is_some() || self.drag_text { drag_just_ended = true; }
+                            if self.drag_img.is_some() || self.drag_margin.is_some() || self.drag_text {
+                                drag_just_ended = true;
+                            }
                             self.drag_img = None;
                             self.drag_margin = None;
                             self.drag_text = false;
@@ -202,7 +222,8 @@ impl Artist {
                                 let rw = (p1.x - p0.x).abs();
                                 let rh = (p1.y - p0.y).abs();
                                 if rw > 1.5 && rh > 1.5 {
-                                    doc.push_undo(); doc.redactions.push((rsi, rx, ry, rw, rh));
+                                    doc.push_undo();
+                                    doc.redactions.push((rsi, rx, ry, rw, rh));
                                 }
                             }
                         }
@@ -221,10 +242,10 @@ impl Artist {
                             for (si, sh) in sheets.iter().enumerate() {
                                 let sz = Vec2::new(sh.geom.width_mm * zoom, sh.geom.height_mm * zoom);
                                 let (rect, _) = ui.allocate_exact_size(sz, Sense::hover());
-if self.scroll_to_page == Some(si) {
-    ui.scroll_to_rect(rect, Some(egui::Align::TOP));
-    self.scroll_to_page = None;
-}
+                                if self.scroll_to_page == Some(si) {
+                                    ui.scroll_to_rect(rect, Some(egui::Align::TOP));
+                                    self.scroll_to_page = None;
+                                }
 
                                 if over_canvas && ptr.is_some_and(|p| rect.contains(p)) {
                                     self.active_page = si;
@@ -252,6 +273,7 @@ if self.scroll_to_page == Some(si) {
                                                     let bx_min_y = rect.min.y + rim.y_mm * zoom;
                                                     rim.w_mm = ((mp.x - bx_min_x) / zoom).clamp(12.0, 180.0);
                                                     rim.h_mm = ((mp.y - bx_min_y) / zoom).clamp(12.0, 250.0);
+                                                    self.layout_dirty = true;
                                                 } else if !rsz {
                                                     let top_ok = si == 0 || mp.y >= rect.min.y - 12.0;
                                                     let bot_ok = si == last_si || mp.y <= rect.max.y + 12.0;
@@ -259,6 +281,7 @@ if self.scroll_to_page == Some(si) {
                                                         rim.page = si;
                                                         rim.x_mm = ((mp.x - off.x - rect.min.x) / zoom).clamp(0.0, (sh.geom.width_mm - rim.w_mm).max(0.0));
                                                         rim.y_mm = ((mp.y - off.y - rect.min.y) / zoom).clamp(0.0, (sh.geom.height_mm - rim.h_mm).max(0.0));
+                                                        self.layout_dirty = true;
                                                     }
                                                 }
                                             }
@@ -319,37 +342,38 @@ if self.scroll_to_page == Some(si) {
                                                 Some(4) => doc.geom.margin_bottom_mm = ((rect.max.y - mp.y) / zoom).clamp(5.0, (max_h - doc.geom.margin_top_mm - 20.0).max(5.0)),
                                                 _ => {}
                                             }
+                                            self.layout_dirty = true;
                                         }
                                     }
                                 }
                                 let page_p = p.with_clip_rect(rect);
-if doc.show_layer_tint {
-    let mut txt_bounds: std::collections::BTreeMap<usize, (f32, f32, f32)> = std::collections::BTreeMap::new();
-    for bx in &sh.boxes {
-        if let BoxContent::Text { block_idx, text, .. } = &bx.content {
-            if text.is_empty() { continue; }
-            let x0 = rect.min.x + bx.x_mm * zoom;
-            let y0 = rect.min.y + bx.y_mm * zoom;
-            let y1 = y0 + bx.h_mm * zoom;
-            txt_bounds.entry(*block_idx)
-                .and_modify(|(mx, my0, my1)| {
-                    *mx = mx.min(x0);
-                    *my0 = my0.min(y0);
-                    *my1 = my1.max(y1);
-                })
-                .or_insert((x0, y0, y1));
-        }
-    }
-    for (mx, my0, my1) in txt_bounds.values() {
-        let bar = Rect::from_min_max(Pos2::new(*mx - 6.0, *my0), Pos2::new(*mx - 2.0, *my1));
-        page_p.rect_filled(bar, 1.0, Color32::from_rgb(59, 130, 246));
-        if ptr.is_some_and(|mp| bar.expand(3.0).contains(mp)) {
-            egui::show_tooltip_at_pointer(ctx, ui.layer_id(), egui::Id::new("tip_txt"), |ui| {
-                ui.label("[Текст] Редактируемый блок");
-            });
-        }
-    }
-}
+                                if doc.show_layer_tint {
+                                    let mut txt_bounds: std::collections::BTreeMap<usize, (f32, f32, f32)> = std::collections::BTreeMap::new();
+                                    for bx in &sh.boxes {
+                                        if let BoxContent::Text { block_idx, text, .. } = &bx.content {
+                                            if text.is_empty() { continue; }
+                                            let x0 = rect.min.x + bx.x_mm * zoom;
+                                            let y0 = rect.min.y + bx.y_mm * zoom;
+                                            let y1 = y0 + bx.h_mm * zoom;
+                                            txt_bounds.entry(*block_idx)
+                                                .and_modify(|(mx, my0, my1)| {
+                                                    *mx = mx.min(x0);
+                                                    *my0 = my0.min(y0);
+                                                    *my1 = my1.max(y1);
+                                                })
+                                                .or_insert((x0, y0, y1));
+                                        }
+                                    }
+                                    for (mx, my0, my1) in txt_bounds.values() {
+                                        let bar = Rect::from_min_max(Pos2::new(*mx - 6.0, *my0), Pos2::new(*mx - 2.0, *my1));
+                                        page_p.rect_filled(bar, 1.0, Color32::from_rgb(59, 130, 246));
+                                        if ptr.is_some_and(|mp| bar.expand(3.0).contains(mp)) {
+                                            egui::show_tooltip_at_pointer(ctx, ui.layer_id(), egui::Id::new("tip_txt"), |ui| {
+                                                ui.label("[Текст] Редактируемый блок");
+                                            });
+                                        }
+                                    }
+                                }
                                 for bx in &sh.boxes {
                                     let br = Rect::from_min_size(
                                         Pos2::new(rect.min.x + bx.x_mm * zoom, rect.min.y + bx.y_mm * zoom),
@@ -383,8 +407,7 @@ if doc.show_layer_tint {
                                                     }
                                                 }
                                             }
-                                            
-                                        page_p.text(br.min, egui::Align2::LEFT_TOP, text, fid.clone(), Color32::from_rgb(18, 20, 26));
+                                            page_p.text(br.min, egui::Align2::LEFT_TOP, text, fid.clone(), Color32::from_rgb(18, 20, 26));
                                             if *block_idx == doc.cursor_block && doc.cursor_char >= *char_start && doc.cursor_char <= *char_start + len {
                                                 let sub: String = text.chars().take(doc.cursor_char - *char_start).collect();
                                                 let cx = br.min.x + ui.fonts(|f| f.layout_no_wrap(sub, fid.clone(), Color32::BLACK).size().x);
@@ -416,7 +439,7 @@ if doc.show_layer_tint {
                                                 }
                                             }
                                         }
-                                        BoxContent::Cell { text, borders } => {
+                                        BoxContent::Cell { text, borders, .. } => {
                                             if *borders {
                                                 p.rect_stroke(br, 0.0, Stroke::new(0.8_f32, Color32::from_rgb(90, 95, 105)), egui::StrokeKind::Inside);
                                             }
@@ -426,17 +449,24 @@ if doc.show_layer_tint {
                                             cell_p.galley(br.min + Vec2::new(2.5, 2.0), galley, Color32::BLACK);
                                         }
                                         BoxContent::Img { block_idx, im } => {
-                                            let key = format!("img_{}", im.id);
-                                            if !self.tex_cache.contains_key(&key) {
+                                            let cache_key = format!("blk_{block_idx}_{}", im.id);
+                                            if !self.tex_cache.contains_key(&cache_key) {
                                                 self.tex_cache.retain(|k, _| !k.starts_with(&format!("blk_{block_idx}_")));
                                             }
-                                            let cache_key = format!("blk_{block_idx}_{}", im.id);
                                             let tex = self.tex_cache.entry(cache_key.clone()).or_insert_with(|| {
                                                 let ci = ColorImage::from_rgba_unmultiplied([im.width_px, im.height_px], &im.rgba);
                                                 ctx.load_texture(cache_key, ci, egui::TextureOptions::LINEAR)
                                             });
                                             page_p.image(tex.id(), br, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                                        if doc.show_layer_tint && !im.is_stamp { let bar = Rect::from_min_max(Pos2::new(br.min.x - 6.0, br.min.y), Pos2::new(br.min.x - 2.0, br.max.y)); p.rect_filled(bar, 1.0, Color32::from_rgb(239, 68, 68)); if ptr.is_some_and(|mp| br.contains(mp) || bar.expand(3.0).contains(mp)) { egui::show_tooltip_at_pointer(ctx, ui.layer_id(), egui::Id::new("tip_img"), |ui| { ui.label("[Скан] Растровый блок: можно двигать, но не править текст"); }); } }
+                                            if doc.show_layer_tint && !im.is_stamp {
+                                                let bar = Rect::from_min_max(Pos2::new(br.min.x - 6.0, br.min.y), Pos2::new(br.min.x - 2.0, br.max.y));
+                                                p.rect_filled(bar, 1.0, Color32::from_rgb(239, 68, 68));
+                                                if ptr.is_some_and(|mp| br.contains(mp) || bar.expand(3.0).contains(mp)) {
+                                                    egui::show_tooltip_at_pointer(ctx, ui.layer_id(), egui::Id::new("tip_img"), |ui| {
+                                                        ui.label("[Скан] Растровый блок: можно двигать, но не править текст");
+                                                    });
+                                                }
+                                            }
                                             let handle = Rect::from_min_size(br.max - Vec2::splat(10.0), Vec2::splat(10.0));
                                             if self.selected_img == Some(*block_idx) {
                                                 p.rect_stroke(br, 0.0, Stroke::new(1.5_f32, Color32::from_rgb(37, 99, 235)), egui::StrokeKind::Outside);

@@ -89,8 +89,6 @@ pub fn rotate_image_90(im: &mut ImageBlock) {
     im.orig_rgba = Arc::new(rot.into_raw());
     apply_image_color_fx(im);
 }
-
-
 pub fn impose_2up_a5_to_a4(sheets: &[MtkSheet]) -> Vec<MtkSheet> {
     let a4_land = PageGeometry {
         width_mm: 297.0,
@@ -150,7 +148,6 @@ pub fn export_as_scan_pdf(
         let h_px = (sh.geom.height_mm * mm_to_px).round().max(100.0) as usize;
         let mut buf = vec![255u8; w_px * h_px * 4];
 
-        // 1. Сначала рисуем обычные картинки (не печати), чтобы текст был поверх них
         for bx in &sh.boxes {
             if let BoxContent::Img { im, .. } = &bx.content {
                 if !im.is_stamp {
@@ -159,7 +156,6 @@ pub fn export_as_scan_pdf(
             }
         }
 
-        // 2. Рисуем весь текст и ячейки таблиц через ab_glyph с идеальным сглаживанием
         for bx in &sh.boxes {
             match &bx.content {
                 BoxContent::Text { text, bold, italic, font_pt, font_name, .. } => {
@@ -179,8 +175,7 @@ pub fn export_as_scan_pdf(
                                     let py = b.min.y as i32 + gy as i32;
                                     if px >= 0 && py >= 0 && (px as usize) < w_px && (py as usize) < h_px {
                                         let idx = (py as usize * w_px + px as usize) * 4;
-                                        let a = (cov * 235.0) as u8;
-                                        blend_pixel(&mut buf, idx, 22, 24, 30, a);
+                                        blend_pixel(&mut buf, idx, 22, 24, 30, (cov * 235.0) as u8);
                                     }
                                 });
                             }
@@ -188,7 +183,7 @@ pub fn export_as_scan_pdf(
                         }
                     }
                 }
-                BoxContent::Cell { text, borders } => {
+                BoxContent::Cell { text, borders, .. } => {
                     let x0 = (bx.x_mm * mm_to_px) as i32;
                     let y0 = (bx.y_mm * mm_to_px) as i32;
                     let x1 = ((bx.x_mm + bx.w_mm) * mm_to_px) as i32;
@@ -223,8 +218,6 @@ pub fn export_as_scan_pdf(
                 BoxContent::Img { .. } => {}
             }
         }
-
-        // 3. Поверх текста впечатываем прозрачные печати (штампы) и плашки цензуры!
         for bx in &sh.boxes {
             if let BoxContent::Img { im, .. } = &bx.content {
                 if im.is_stamp {
@@ -264,7 +257,6 @@ pub fn export_as_scan_pdf(
     }
     export_sheets_to_pdf(&scan_sheets, path)
 }
-
 fn blit_img_to_scan(buf: &mut [u8], bw: usize, bh: usize, im: &ImageBlock, x: f32, y: f32, w: f32, h: f32) {
     let x0 = x.round() as i32;
     let y0 = y.round() as i32;
@@ -346,7 +338,6 @@ fn apply_scan_distortion(buf: &mut [u8], w: usize, h: usize, seed: u32) {
     }
     buf.copy_from_slice(&rotated);
 }
-
 pub fn burn_redactions_permanent(
     doc: &mut crate::model::DocumentState,
     sheets: &[MtkSheet],
@@ -357,25 +348,32 @@ pub fn burn_redactions_permanent(
         return;
     }
     let mut mask_chars: std::collections::BTreeMap<usize, std::collections::BTreeSet<usize>> = std::collections::BTreeMap::new();
+    let mut mask_cells: std::collections::BTreeSet<(usize, usize, usize)> = std::collections::BTreeSet::new();
     for &(rsi, rx, ry, rw, rh) in &doc.redactions {
         let Some(sh) = sheets.get(rsi) else { continue };
         let (rx1, ry1) = (rx + rw, ry + rh);
         for bx in &sh.boxes {
-            if let BoxContent::Text { block_idx, char_start, text, .. } = &bx.content {
-                if bx.x_mm + bx.w_mm < rx || bx.x_mm > rx1 || bx.y_mm + bx.h_mm < ry || bx.y_mm > ry1 {
-                    continue;
-                }
-                let cnt = text.chars().count();
-                if cnt == 0 { continue; }
-                let cw = bx.w_mm / cnt as f32;
-                let set = mask_chars.entry(*block_idx).or_default();
-                for k in 0..cnt {
-                    let cx_mid = bx.x_mm + (k as f32 + 0.5) * cw;
-                    let cy_mid = bx.y_mm + bx.h_mm * 0.5;
-                    if cx_mid >= rx && cx_mid <= rx1 && cy_mid >= ry && cy_mid <= ry1 {
-                        set.insert(*char_start + k);
+            if bx.x_mm + bx.w_mm < rx || bx.x_mm > rx1 || bx.y_mm + bx.h_mm < ry || bx.y_mm > ry1 {
+                continue;
+            }
+            match &bx.content {
+                BoxContent::Text { block_idx, char_start, text, .. } => {
+                    let cnt = text.chars().count();
+                    if cnt == 0 { continue; }
+                    let cw = bx.w_mm / cnt as f32;
+                    let set = mask_chars.entry(*block_idx).or_default();
+                    for k in 0..cnt {
+                        let cx0 = bx.x_mm + k as f32 * cw;
+                        let cx1 = cx0 + cw;
+                        if cx1 > rx && cx0 < rx1 {
+                            set.insert(*char_start + k);
+                        }
                     }
                 }
+                BoxContent::Cell { block_idx, row, col, .. } => {
+                    mask_cells.insert((*block_idx, *row, *col));
+                }
+                BoxContent::Img { .. } => {}
             }
         }
     }
@@ -393,6 +391,18 @@ pub fn burn_redactions_permanent(
                     pos += 1;
                 }
                 r.text = rebuilt;
+            }
+        }
+    }
+    for (bi, r_idx, c_idx) in mask_cells {
+        if let Some(crate::model::DocBlock::Table(tb)) = doc.blocks.get_mut(bi) {
+            if let Some(cell) = tb.rows.get_mut(r_idx).and_then(|r| r.get_mut(c_idx)) {
+                if keep_layout {
+                    let len = cell.chars().count().max(1);
+                    *cell = "█".repeat(len);
+                } else {
+                    cell.clear();
+                }
             }
         }
     }
@@ -430,6 +440,7 @@ pub fn burn_redactions_permanent(
         doc.xray.clear_metadata();
     }
 }
+
 pub fn downsample_image_dpi(im: &mut ImageBlock, target_dpi: f32) -> bool {
     if im.w_mm <= 1.0 || im.h_mm <= 1.0 || im.width_px == 0 || im.height_px == 0 {
         return false;

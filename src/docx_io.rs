@@ -1,4 +1,4 @@
-use crate::io_guard::{is_macro_entry, read_bounded, MAX_IMG_BYTES, MAX_XML_BYTES, MAX_ZIP_ENTRIES};
+﻿use crate::io_guard::{is_macro_entry, read_bounded, MAX_IMG_BYTES, MAX_XML_BYTES, MAX_ZIP_ENTRIES};
 use crate::io_mtk::{decode_zip_image, encode_png};
 use crate::model::{
     BlockRole, DocBlock, DocumentState, PageGeometry, Paragraph, TableBlock, TextAlign, TextRun,
@@ -139,7 +139,7 @@ pub fn open_docx_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
                     b"tc" if in_tr => { in_tc = true; cur_cell.clear(); }
                     b"p" => { in_p = true; runs.clear(); align = TextAlign::Left; first_line = 0.0; if in_tc && !cur_cell.is_empty() { cur_cell.push(' '); } }
                     b"r" => { in_r = true; bold = false; italic = false; run_hidden = false; pt = 14.0; fname = "PT Astra Serif".into(); cur_txt.clear(); }
-                    b"t" | b"delText" | b"posOffset" => in_t = true,
+                    b"t" | b"posOffset" => in_t = true,
                     b"positionH" => { in_pos_h = true; pos_h_rel = "page".into(); for a in e.attributes().flatten() { if a.key.as_ref() == b"relativeFrom" { pos_h_rel = String::from_utf8_lossy(&a.value).into_owned(); } } }
                     b"positionV" => { in_pos_v = true; pos_v_rel = "page".into(); for a in e.attributes().flatten() { if a.key.as_ref() == b"relativeFrom" { pos_v_rel = String::from_utf8_lossy(&a.value).into_owned(); } } }
                     _ => {}
@@ -199,7 +199,7 @@ pub fn open_docx_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
             Ok(Event::End(e)) => {
                 let loc = e.name().as_ref().split(|&b| b == b':').last().unwrap_or(b"").to_vec();
                 match loc.as_slice() {
-                    b"posOffset" | b"t" | b"delText" => in_t = false,
+                    b"posOffset" | b"t" => in_t = false,
                     b"positionH" => in_pos_h = false,
                     b"positionV" => in_pos_v = false,
                     b"r" => { if !in_tc && !cur_txt.is_empty() { runs.push(TextRun { text: std::mem::take(&mut cur_txt), bold, italic, font_size_pt: pt, font_name: fname.clone() }); } in_r = false; }

@@ -18,6 +18,9 @@ pub enum BoxContent {
         im: ImageBlock,
     },
     Cell {
+        block_idx: usize,
+        row: usize,
+        col: usize,
         text: String,
         borders: bool,
     },
@@ -85,32 +88,57 @@ pub fn build_mtk_sheets(
             DocBlock::Para(p) => layout_para(
                 idx, p, base_g, lp, pbs, &obs, &mut sheets, &mut pg, &mut y, m_fn,
             ),
-            DocBlock::Table(tb) => layout_table(tb, base_g, lp, &mut sheets, &mut pg, &mut y),
+            DocBlock::Table(tb) => layout_table(idx, tb, base_g, lp, &obs, &mut sheets, &mut pg, &mut y, m_fn),
             DocBlock::Img(_) => {}
         }
     }
     sheets
 }
 fn layout_table(
+    block_idx: usize,
     tb: &TableBlock,
     base_g: &PageGeometry,
     lp: &[usize],
+    obs: &[(usize, f32, f32, f32, f32)],
     sheets: &mut Vec<MtkSheet>,
     pg: &mut usize,
     y: &mut f32,
+    m_fn: &dyn Fn(char, f32, bool, bool, &str) -> f32,
 ) {
-    for row in &tb.rows {
+    for (r_idx, row) in tb.rows.iter().enumerate() {
         let g = base_g.for_page(*pg, lp);
         let def_w = ((g.width_mm - g.margin_left_mm - g.margin_right_mm) / row.len().max(1) as f32)
             .max(15.0);
         let mut max_lines = 1usize;
         for (ci, cell) in row.iter().enumerate() {
             let cw = tb.col_widths_mm.get(ci).copied().unwrap_or(def_w);
-            let chars_per_line = ((cw - 2.0) / 1.9).floor().max(3.0) as usize;
-            let lines = (cell.chars().count() + chars_per_line - 1) / chars_per_line;
-            max_lines = max_lines.max(lines.clamp(1, 6));
+            let avail = (cw - 2.5).max(8.0);
+            let mut lines = 1usize;
+            let mut cur_w = 0.0_f32;
+            let sp_w = m_fn(' ', 10.5, false, false, "PT Astra Serif");
+            for para_line in cell.split('\n') {
+                if cur_w > 0.0 {
+                    lines += 1;
+                    cur_w = 0.0;
+                }
+                for word in para_line.split_whitespace() {
+                    let ww: f32 = word.chars().map(|ch| m_fn(ch, 10.5, false, false, "PT Astra Serif")).sum();
+                    if cur_w > 0.0 && cur_w + sp_w + ww > avail {
+                        lines += 1;
+                        cur_w = ww;
+                    } else {
+                        cur_w += if cur_w > 0.0 { sp_w + ww } else { ww };
+                    }
+                }
+            }
+            max_lines = max_lines.max(lines.max(1));
         }
-        let row_h = (max_lines as f32 * 4.8 + 2.5).max(7.5);
+        let row_h = (max_lines as f32 * 4.7 + 2.5).max(7.5);
+        for &(opg, _, oy0, _, oy1) in obs {
+            if opg == *pg && *y + row_h > oy0 && *y < oy1 {
+                *y = oy1 + 1.0;
+            }
+        }
         if *y + row_h > g.height_mm - g.margin_bottom_mm && *y > g.margin_top_mm + 1.0 {
             *pg += 1;
             *y = base_g.for_page(*pg, lp).margin_top_mm;
@@ -133,6 +161,9 @@ fn layout_table(
                     w_mm: cw,
                     h_mm: row_h,
                     content: BoxContent::Cell {
+                        block_idx,
+                        row: r_idx,
+                        col: ci,
                         text: cell.clone(),
                         borders: tb.borders,
                     },
@@ -144,7 +175,6 @@ fn layout_table(
     }
     *y += 3.0;
 }
-
 #[derive(Clone)]
 struct Tok {
     cs: usize,
@@ -156,8 +186,10 @@ struct Tok {
     w: f32,
     h: f32,
     is_space: bool,
+    is_newline: bool,
     word_id: usize,
 }
+
 fn layout_para(
     idx: usize,
     p: &Paragraph,
@@ -179,8 +211,7 @@ fn layout_para(
         .unwrap_or_else(|| "PT Astra Serif".into());
     let def_lh = (def_pt * 0.352778 * 1.32).max(4.5);
     if p.runs.iter().map(|r| r.text.chars().count()).sum::<usize>() == 0 {
-        if *y + def_lh > cur_g.height_mm - cur_g.margin_bottom_mm && *y > cur_g.margin_top_mm + 1.0
-        {
+        if *y + def_lh > cur_g.height_mm - cur_g.margin_bottom_mm && *y > cur_g.margin_top_mm + 1.0 {
             *pg += 1;
             *y = base_g.for_page(*pg, lp).margin_top_mm;
         }
@@ -215,21 +246,38 @@ fn layout_para(
         }
         return;
     }
-    let max_w = (cur_g.width_mm - cur_g.margin_left_mm - cur_g.margin_right_mm)
-        .min(165.0)
-        .max(20.0);
+    let max_w = (cur_g.width_mm - cur_g.margin_left_mm - cur_g.margin_right_mm).max(20.0);
     let (mut tokens, mut c_idx, mut wid) = (Vec::new(), 0usize, 1usize);
     for r in &p.runs {
         let lh = (r.font_size_pt * 0.352778 * 1.32).max(4.5);
         let (mut cur, mut cur_w, mut start) = (String::new(), 0.0_f32, c_idx);
         for ch in r.text.chars() {
+            if ch == '\n' {
+                if !cur.is_empty() {
+                    tokens.push(Tok {
+                        cs: start, text: std::mem::take(&mut cur), bold: r.bold,
+                        italic: r.italic, pt: r.font_size_pt, fname: r.font_name.clone(),
+                        w: cur_w, h: lh, is_space: false, is_newline: false, word_id: wid,
+                    });
+                    cur_w = 0.0;
+                }
+                wid += 1;
+                tokens.push(Tok {
+                    cs: c_idx, text: String::new(), bold: r.bold, italic: r.italic,
+                    pt: r.font_size_pt, fname: r.font_name.clone(), w: 0.0, h: lh,
+                    is_space: false, is_newline: true, word_id: 0,
+                });
+                c_idx += 1;
+                start = c_idx;
+                continue;
+            }
             let cw = m_fn(ch, r.font_size_pt, r.bold, r.italic, &r.font_name);
             if ch == ' ' || ch == '\u{00A0}' {
                 if !cur.is_empty() {
                     tokens.push(Tok {
                         cs: start, text: std::mem::take(&mut cur), bold: r.bold,
                         italic: r.italic, pt: r.font_size_pt, fname: r.font_name.clone(),
-                        w: cur_w, h: lh, is_space: false, word_id: wid,
+                        w: cur_w, h: lh, is_space: false, is_newline: false, word_id: wid,
                     });
                     cur_w = 0.0;
                 }
@@ -237,7 +285,7 @@ fn layout_para(
                 tokens.push(Tok {
                     cs: c_idx, text: " ".into(), bold: r.bold, italic: r.italic,
                     pt: r.font_size_pt, fname: r.font_name.clone(), w: cw, h: lh,
-                    is_space: true, word_id: 0,
+                    is_space: true, is_newline: false, word_id: 0,
                 });
                 c_idx += 1;
                 start = c_idx;
@@ -247,7 +295,7 @@ fn layout_para(
                 tokens.push(Tok {
                     cs: start, text: std::mem::take(&mut cur), bold: r.bold,
                     italic: r.italic, pt: r.font_size_pt, fname: r.font_name.clone(),
-                    w: cur_w, h: lh, is_space: false, word_id: wid,
+                    w: cur_w, h: lh, is_space: false, is_newline: false, word_id: wid,
                 });
                 start = c_idx;
                 cur_w = 0.0;
@@ -261,7 +309,7 @@ fn layout_para(
             tokens.push(Tok {
                 cs: start, text: cur, bold: r.bold, italic: r.italic,
                 pt: r.font_size_pt, fname: r.font_name.clone(), w: cur_w, h: lh,
-                is_space: false, word_id: wid,
+                is_space: false, is_newline: false, word_id: wid,
             });
         }
     }
@@ -332,6 +380,12 @@ fn layout_para(
     };
     let mut ti = 0usize;
     while ti < tokens.len() {
+        if tokens.get(ti).is_some_and(|t| t.is_newline) {
+            flush(&mut line, pg, y, sheets, &mut is_first, true);
+            line_w = 0.0;
+            ti += 1;
+            continue;
+        }
         let mut grp_end = ti + 1;
         let wid = tokens.get(ti).map(|t| t.word_id).unwrap_or(0);
         if wid > 0 {
