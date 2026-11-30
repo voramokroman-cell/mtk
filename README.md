@@ -50,7 +50,7 @@
 
 ### Сборка из исходного кода (Rust)
 ```bash
-git clone https://github.com<your-username>/molotok.git
+git clone https://github.com/voramokroman-cell/molotok.git
 cd molotok
 cargo build --release
 ```
