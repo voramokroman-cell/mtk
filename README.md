@@ -1,4 +1,3 @@
-﻿# 🔨 Молоток (Molotok)
 
 # Mtk
 <img width="1181" height="852" alt="hubeng" src="https://github.com/user-attachments/assets/a3a32952-8d79-4628-a90b-018ad731adb2" />
