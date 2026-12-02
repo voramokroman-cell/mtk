@@ -7,7 +7,8 @@
 
 One single executable (~**6.1 MB**) — no installation, no cloud uploads, no telemetry, and zero external DLLs/dependencies.
 
-📥 **[Download v0.1.1 for Windows & Linux (Releases)](https://github.com/voramokroman-cell/mtk/releases)**
+📥 **[Download Latest Release for Windows & Linux](https://github.com)**
+
 
 ## Why Mtk?
 
