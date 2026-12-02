@@ -1,4 +1,4 @@
-﻿use crate::clipboard::{
+use crate::clipboard::{
     backspace_action, copy_selection, delete_selection, has_selection, insert_text, move_cursor,
     paste_clipboard, selection_for_block, split_paragraph_on_enter, style_selection,
 };
@@ -98,7 +98,7 @@ impl Artist {
                         .show(ui, |ui| {
                             ui.colored_label(
                                 Color32::from_rgb(190, 35, 35),
-                                "! Картинка выходит за границы полей",
+                                "! Image exceeds page margins",
                             );
                         });
                 });
@@ -347,40 +347,15 @@ impl Artist {
                                     }
                                 }
                                 let page_p = p.with_clip_rect(rect);
-                                if doc.show_layer_tint {
-                                    let mut txt_bounds: std::collections::BTreeMap<usize, (f32, f32, f32)> = std::collections::BTreeMap::new();
-                                    for bx in &sh.boxes {
-                                        if let BoxContent::Text { block_idx, text, .. } = &bx.content {
-                                            if text.is_empty() { continue; }
-                                            let x0 = rect.min.x + bx.x_mm * zoom;
-                                            let y0 = rect.min.y + bx.y_mm * zoom;
-                                            let y1 = y0 + bx.h_mm * zoom;
-                                            txt_bounds.entry(*block_idx)
-                                                .and_modify(|(mx, my0, my1)| {
-                                                    *mx = mx.min(x0);
-                                                    *my0 = my0.min(y0);
-                                                    *my1 = my1.max(y1);
-                                                })
-                                                .or_insert((x0, y0, y1));
-                                        }
-                                    }
-                                    for (mx, my0, my1) in txt_bounds.values() {
-                                        let bar = Rect::from_min_max(Pos2::new(*mx - 6.0, *my0), Pos2::new(*mx - 2.0, *my1));
-                                        page_p.rect_filled(bar, 1.0, Color32::from_rgb(59, 130, 246));
-                                        if ptr.is_some_and(|mp| bar.expand(3.0).contains(mp)) {
-                                            egui::show_tooltip_at_pointer(ctx, ui.layer_id(), egui::Id::new("tip_txt"), |ui| {
-                                                ui.label("[Текст] Редактируемый блок");
-                                            });
-                                        }
-                                    }
-                                }
+
+
                                 for bx in &sh.boxes {
                                     let br = Rect::from_min_size(
                                         Pos2::new(rect.min.x + bx.x_mm * zoom, rect.min.y + bx.y_mm * zoom),
                                         Vec2::new(bx.w_mm * zoom, bx.h_mm * zoom),
                                     );
                                     match &bx.content {
-                                        BoxContent::Text { block_idx, char_start, text, bold, italic, font_pt, font_name } => {
+                                        BoxContent::Text { block_idx, char_start, text, bold, italic, font_pt, font_name } => { 
                                             let fid = font_id(font_name, font_pt * (zoom / 2.8346), *bold, *italic);
                                             let len = text.chars().count();
                                             if let Some((s0, s1)) = selection_for_block(doc, *block_idx) {
@@ -406,6 +381,9 @@ impl Artist {
                                                         }
                                                     }
                                                 }
+                                            }
+                                            if doc.show_layer_tint {
+                                                page_p.line_segment([Pos2::new(br.min.x - 3.0, br.min.y + 1.0), Pos2::new(br.min.x - 3.0, br.max.y - 1.0)], Stroke::new(2.0_f32, Color32::from_rgb(37, 99, 235)));
                                             }
                                             page_p.text(br.min, egui::Align2::LEFT_TOP, text, fid.clone(), Color32::from_rgb(18, 20, 26));
                                             if *block_idx == doc.cursor_block && doc.cursor_char >= *char_start && doc.cursor_char <= *char_start + len {
@@ -439,14 +417,14 @@ impl Artist {
                                                 }
                                             }
                                         }
-                                        BoxContent::Cell { text, borders, .. } => {
+                                        BoxContent::Cell { col, text, borders, .. } => {
                                             if *borders {
                                                 p.rect_stroke(br, 0.0, Stroke::new(0.8_f32, Color32::from_rgb(90, 95, 105)), egui::StrokeKind::Inside);
                                             }
                                             let fid = font_id("PT Astra Serif", 10.5 * (zoom / 2.8346), false, false);
                                             let cell_p = p.with_clip_rect(br.shrink(1.0));
                                             let galley = cell_p.layout(text.clone(), fid, Color32::from_rgb(20, 22, 28), (br.width() - 5.0).max(8.0));
-                                            cell_p.galley(br.min + Vec2::new(2.5, 2.0), galley, Color32::BLACK);
+                                            let gx = if !*borders && *col > 0 { (br.max.x - galley.size().x - 2.5).max(br.min.x) } else { br.min.x + 2.5 }; cell_p.galley(Pos2::new(gx, br.min.y + 2.0), galley, Color32::BLACK);
                                         }
                                         BoxContent::Img { block_idx, im } => {
                                             let cache_key = format!("blk_{block_idx}_{}", im.id);
@@ -458,12 +436,12 @@ impl Artist {
                                                 ctx.load_texture(cache_key, ci, egui::TextureOptions::LINEAR)
                                             });
                                             page_p.image(tex.id(), br, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                                            if doc.show_layer_tint && !im.is_stamp {
+                                            if doc.show_layer_tint {
                                                 let bar = Rect::from_min_max(Pos2::new(br.min.x - 6.0, br.min.y), Pos2::new(br.min.x - 2.0, br.max.y));
                                                 p.rect_filled(bar, 1.0, Color32::from_rgb(239, 68, 68));
                                                 if ptr.is_some_and(|mp| br.contains(mp) || bar.expand(3.0).contains(mp)) {
                                                     egui::show_tooltip_at_pointer(ctx, ui.layer_id(), egui::Id::new("tip_img"), |ui| {
-                                                        ui.label("[Скан] Растровый блок: можно двигать, но не править текст");
+                                                        ui.label("[Scan] Raster block: movable, non-editable text");
                                                     });
                                                 }
                                             }

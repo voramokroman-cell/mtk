@@ -12,7 +12,7 @@ pub fn draw_xray_window(
         return;
     }
     let mut is_open = *open;
-    egui::Window::new("Рентген и очистка документа")
+    egui::Window::new("Document X-Ray & Sanitization")
         .open(&mut is_open)
         .collapsible(false)
         .resizable(false)
@@ -24,13 +24,13 @@ pub fn draw_xray_window(
                 (
                     Color32::from_rgb(232, 248, 240),
                     Color32::from_rgb(15, 125, 75),
-                    "Документ чист — скрытых следов и метаданных не обнаружено",
+                    "Document is clean — no hidden traces or metadata detected",
                 )
             } else {
                 (
                     Color32::from_rgb(255, 244, 224),
                     Color32::from_rgb(185, 95, 10),
-                    "Обнаружены скрытые данные и следы редактирования",
+                    "Hidden data and editing traces detected",
                 )
             };
             egui::Frame::new()
@@ -47,34 +47,34 @@ pub fn draw_xray_window(
                 .spacing([16.0, 6.0])
                 .show(ui, |ui| {
                     let src = if doc.xray.source_format.is_empty() {
-                        "Новый документ"
+                        "New Document"
                     } else {
                         &doc.xray.source_format
                     };
-                    ui.label(RichText::new("Источник:").color(Color32::GRAY));
+                    ui.label(RichText::new("Source:").color(Color32::GRAY));
                     ui.label(src);
                     ui.end_row();
 
                     if !doc.xray.author.is_empty() {
-                        ui.label(RichText::new("Автор в метаданных:").color(Color32::GRAY));
+                        ui.label(RichText::new("Metadata Author:").color(Color32::GRAY));
                         ui.label(RichText::new(&doc.xray.author).strong());
                         ui.end_row();
                     }
                     if !doc.xray.company.is_empty() {
-                        ui.label(RichText::new("Организация:").color(Color32::GRAY));
+                        ui.label(RichText::new("Company:").color(Color32::GRAY));
                         ui.label(&doc.xray.company);
                         ui.end_row();
                     }
                     if !doc.xray.generator_app.is_empty() {
-                        ui.label(RichText::new("Программа:").color(Color32::GRAY));
+                        ui.label(RichText::new("Generator App:").color(Color32::GRAY));
                         ui.label(&doc.xray.generator_app);
                         ui.end_row();
                     }
                     if doc.xray.stripped_macros > 0 {
-                        ui.label(RichText::new("Обезврежено макросов:").color(Color32::GRAY));
+                        ui.label(RichText::new("Macros stripped:").color(Color32::GRAY));
                         ui.label(
                             RichText::new(format!(
-                                "{} (уже вырезаны при открытии)",
+                                "{} (stripped on load)",
                                 doc.xray.stripped_macros
                             ))
                             .color(Color32::from_rgb(190, 45, 45)),
@@ -82,30 +82,30 @@ pub fn draw_xray_window(
                         ui.end_row();
                     }
                     if doc.xray.hidden_text_runs > 0 {
-                        ui.label(RichText::new("Скрытый шрифт (vanish):").color(Color32::GRAY));
+                        ui.label(RichText::new("Hidden text (vanish):").color(Color32::GRAY));
                         ui.label(format!(
-                            "{} фрагм. (не попадут при очистке)",
+                            "{} runs (excluded on export)",
                             doc.xray.hidden_text_runs
                         ));
                         ui.end_row();
                     }
                     if doc.xray.tracked_changes > 0 {
-                        ui.label(RichText::new("История правок (ins/del):").color(Color32::GRAY));
-                        ui.label(format!("{} пометок", doc.xray.tracked_changes));
+                        ui.label(RichText::new("Tracked changes (ins/del):").color(Color32::GRAY));
+                        ui.label(format!("{} marks", doc.xray.tracked_changes));
                         ui.end_row();
                     }
                     if doc.xray.comments_count > 0 {
-                        ui.label(RichText::new("Скрытые комментарии:").color(Color32::GRAY));
+                        ui.label(RichText::new("Hidden comments:").color(Color32::GRAY));
                         ui.label(format!("{} шт.", doc.xray.comments_count));
                         ui.end_row();
                     }
                     if doc.xray.external_links > 0 {
-                        ui.label(RichText::new("Внешние ссылки-маячки:").color(Color32::GRAY));
+                        ui.label(RichText::new("External tracking links:").color(Color32::GRAY));
                         ui.label(format!("{} шт.", doc.xray.external_links));
                         ui.end_row();
                     }
                     if doc.xray.pdf_scripts_or_embeds > 0 {
-                        ui.label(RichText::new("Скрипты / вложения PDF:").color(Color32::GRAY));
+                        ui.label(RichText::new("PDF scripts / attachments:").color(Color32::GRAY));
                         ui.label(format!("{} шт.", doc.xray.pdf_scripts_or_embeds));
                         ui.end_row();
                     }
@@ -125,7 +125,7 @@ pub fn draw_xray_window(
             ui.separator();
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Очистить и сохранить DOCX...").clicked() {
+                if ui.button("Sanitize & Save DOCX...").clicked() {
                     if let Some(p) = rfd::FileDialog::new()
                         .add_filter("Безопасный DOCX", &["docx"])
                         .set_file_name("Clean_Document.docx")
@@ -141,7 +141,7 @@ pub fn draw_xray_window(
                         }
                     }
                 }
-                if ui.button("Очистить и сохранить PDF...").clicked() {
+                if ui.button("Sanitize & Save PDF...").clicked() {
                     if let Some(p) = rfd::FileDialog::new()
                         .add_filter("Чистый PDF", &["pdf"])
                         .set_file_name("Clean_Document.pdf")

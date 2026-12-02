@@ -207,7 +207,7 @@ pub fn open_docx_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
                         if !in_tc {
                             if runs.is_empty() { runs.push(TextRun { text: String::new(), bold: false, italic: false, font_size_pt: 14.0, font_name: "PT Astra Serif".into() }); }
                             let role = if align == TextAlign::Center && runs.iter().all(|x| x.bold) { BlockRole::Heading } else { BlockRole::Body };
-                            doc.blocks.push(DocBlock::Para(Paragraph { runs: std::mem::take(&mut runs), first_line_mm: first_line, align, role }));
+                            doc.blocks.push(DocBlock::Para(Paragraph { runs: std::mem::take(&mut runs), first_line_mm: first_line, left_indent_mm: 0.0, pos_mm: None, align, role }));
                             sect_paras += 1;
                         }
                         in_p = false;
@@ -227,7 +227,7 @@ if (!tbl_borders || tbl_rows.len() <= 2) && cols <= 2 {
                 runs: vec![TextRun { text: t.to_string(), bold: false, italic: false, font_size_pt: 10.5, font_name: "PT Astra Serif".into() }],
                 align: TextAlign::Left,
                 role: BlockRole::Body,
-                first_line_mm: 0.0,
+                first_line_mm: 0.0, left_indent_mm: 0.0, pos_mm: None,
             }));
         }
     }

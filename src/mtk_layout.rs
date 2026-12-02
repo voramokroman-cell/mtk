@@ -1,4 +1,4 @@
-use crate::model::{
+﻿use crate::model::{
     DocBlock, DocumentState, ImageBlock, PageGeometry, Paragraph, TableBlock, TextAlign,
 };
 
@@ -202,6 +202,17 @@ fn layout_para(
     y: &mut f32,
     m_fn: &dyn Fn(char, f32, bool, bool, &str) -> f32,
 ) {
+    if let Some((_, py)) = p.pos_mm {
+        let mut g_chk = base_g.for_page(*pg, lp);
+        if py < *y - 2.0 && py >= g_chk.margin_top_mm - 2.0 {
+            // остаёмся на текущей странице для многоколоночных строк
+        }
+        while py > g_chk.height_mm - 4.0 && *pg < 50 {
+            *pg += 1;
+            g_chk = base_g.for_page(*pg, lp);
+        }
+        *y = py.max(4.0);
+    }
     let cur_g = base_g.for_page(*pg, lp);
     let def_pt = p.runs.first().map(|r| r.font_size_pt).unwrap_or(14.0);
     let def_fname = p
@@ -209,7 +220,8 @@ fn layout_para(
         .first()
         .map(|r| r.font_name.clone())
         .unwrap_or_else(|| "PT Astra Serif".into());
-    let def_lh = (def_pt * 0.352778 * 1.32).max(4.5);
+    let mul = if def_pt <= 11.5 { 1.14 } else { 1.32 };
+    let def_lh = (def_pt * 0.352778 * mul).max(4.0);
     if p.runs.iter().map(|r| r.text.chars().count()).sum::<usize>() == 0 {
         if *y + def_lh > cur_g.height_mm - cur_g.margin_bottom_mm && *y > cur_g.margin_top_mm + 1.0 {
             *pg += 1;
@@ -224,7 +236,7 @@ fn layout_para(
         }
         if let Some(sh) = sheets.get_mut(*pg) {
             sh.boxes.push(MtkBox {
-                x_mm: cur_g.margin_left_mm + p.first_line_mm,
+                x_mm: cur_g.margin_left_mm + p.left_indent_mm + p.first_line_mm,
                 y_mm: *y,
                 w_mm: 2.0,
                 h_mm: def_lh,
@@ -246,10 +258,11 @@ fn layout_para(
         }
         return;
     }
-    let max_w = (cur_g.width_mm - cur_g.margin_left_mm - cur_g.margin_right_mm).max(20.0);
+    let base_left = if let Some((px, _)) = p.pos_mm { px } else { cur_g.margin_left_mm + p.left_indent_mm };
+    let max_w = (cur_g.width_mm - base_left - cur_g.margin_right_mm).max(20.0);
     let (mut tokens, mut c_idx, mut wid) = (Vec::new(), 0usize, 1usize);
     for r in &p.runs {
-        let lh = (r.font_size_pt * 0.352778 * 1.32).max(4.5);
+        let lh = (r.font_size_pt * 0.352778 * mul).max(4.0);
         let (mut cur, mut cur_w, mut start) = (String::new(), 0.0_f32, c_idx);
         for ch in r.text.chars() {
             if ch == '\n' {
@@ -330,7 +343,8 @@ fn layout_para(
                 sheets.push(MtkSheet { geom: base_g.for_page(n, lp), boxes: Vec::new() });
             }
             let indent = if *first_ln { p.first_line_mm } else { 0.0 };
-            let (mut lx, mut rx) = (g.margin_left_mm + indent, g.width_mm - g.margin_right_mm);
+            let blx = if let Some((px, _)) = p.pos_mm { px } else { g.margin_left_mm + p.left_indent_mm };
+            let (mut lx, mut rx) = (blx + indent, g.width_mm - g.margin_right_mm);
             for &(opg, ox0, oy0, ox1, oy1) in obs {
                 if opg == *pg && *y + line_h > oy0 && *y < oy1 {
                     if ox0 - lx >= rx - ox1 { rx = rx.min(ox0); } else { lx = lx.max(ox1); }
@@ -351,7 +365,8 @@ fn layout_para(
             let ec = kept.last().map(|t| t.cs + t.text.chars().count()).unwrap_or(0);
             let has_brk = pbs.iter().any(|&(bi, ci)| bi == idx && ci > sc && ci <= ec);
             let sp_cnt = kept.iter().filter(|t| t.is_space).count();
-            let sp_bonus = if p.align == TextAlign::Justify && !last_line && !has_brk && sp_cnt > 0 && avail > acc_w {
+            let can_justify = !last_line || acc_w > avail * 0.52;
+            let sp_bonus = if p.align == TextAlign::Justify && can_justify && !has_brk && sp_cnt > 0 && avail > acc_w {
                 (avail - acc_w) / sp_cnt as f32
             } else { 0.0 };
             let mut cx = match p.align {
@@ -398,7 +413,8 @@ fn layout_para(
         let g = base_g.for_page(*pg, lp);
         let mw = (g.width_mm - g.margin_left_mm - g.margin_right_mm).max(20.0);
         let indent = if is_first && line.is_empty() { p.first_line_mm } else { 0.0 };
-        let (mut lx, mut rx) = (g.margin_left_mm + indent, g.width_mm - g.margin_right_mm);
+        let blx = if let Some((px, _)) = p.pos_mm { px } else { g.margin_left_mm + p.left_indent_mm };
+        let (mut lx, mut rx) = (blx + indent, g.width_mm - g.margin_right_mm);
         for &(opg, ox0, oy0, ox1, oy1) in obs {
             if opg == *pg && *y + grp_h > oy0 && *y < oy1 {
                 if ox0 - lx >= rx - ox1 { rx = rx.min(ox0); } else { lx = lx.max(ox1); }

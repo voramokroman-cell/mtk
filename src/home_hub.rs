@@ -23,46 +23,46 @@ const ROW_CREATE: [TileSpec; 3] = [
         act: HubAction::NewDoc,
         badge: "DOCX / PDF",
         accent: Color32::from_rgb(37, 99, 235),
-        title: "Новый документ",
-        desc: "Чистый лист А4 с живой вёрсткой, таблицами и картинками",
+        title: "New Document",
+        desc: "Blank A4 sheet with live layout, tables, and images",
     },
     TileSpec {
         act: HubAction::OpenFile,
         badge: "DOCX / PDF / RTF",
         accent: Color32::from_rgb(2, 132, 199),
-        title: "Открыть документ",
-        desc: "Чтение и правка DOCX, PDF, ODT, RTF, CSV и текстовых файлов",
+        title: "Open Document",
+        desc: "Read & edit DOCX, PDF, ODT, RTF, CSV, and plain text files",
     },
     TileSpec {
         act: HubAction::NewGost,
-        badge: "ГОСТ 7.0.97",
+        badge: "ISO / DIN / APA",
         accent: Color32::from_rgb(16, 145, 95),
-        title: "Шаблон по ГОСТ",
-        desc: "Поля 20/20/30/15 мм, абзац 12.5 мм, Astra Serif 14 pt",
+        title: "Layout Presets",
+        desc: "ISO/DIN 5008, APA 7, MLA 9, US Letter & GOST standards",
     },
 ];
 
 const ROW_SECURITY: [TileSpec; 3] = [
     TileSpec {
         act: HubAction::ImposeAndMerge,
-        badge: "A5 -> A4 / СБОРКА",
+        badge: "A5 -> A4 / MERGE",
         accent: Color32::from_rgb(124, 58, 237),
-        title: "Склейка и спуск полос",
-        desc: "Объединение файлов в PDF, разворот сканов и 2 стр. на лист А4",
+        title: "Merge & Imposition",
+        desc: "Combine files into PDF, scan spreads, and 2-up A5 on A4",
     },
     TileSpec {
         act: HubAction::XrayAudit,
-        badge: "РЕНТГЕН / АУДИТ",
+        badge: "X-RAY / AUDIT",
         accent: Color32::from_rgb(217, 119, 6),
-        title: "Рентген и очистка",
-        desc: "Поиск скрытого текста, макросов, метаданных и стерильный экспорт",
+        title: "X-Ray & Sanitize",
+        desc: "Detect hidden text, macros, metadata, and clean export",
     },
     TileSpec {
         act: HubAction::StampCensorScan,
-        badge: "ПЕЧАТЬ / ПДН / СКАН",
+        badge: "STAMP / PII / SCAN",
         accent: Color32::from_rgb(225, 29, 72),
-        title: "Печать, ПДн и «Как скан»",
-        desc: "Оттиск без фона, выжигание ПДн и запекание в растровый PDF",
+        title: "Stamp, Redact & Scan",
+        desc: "Transparent stamps, burn PII, and bake into raster PDF",
     },
 ];
 fn draw_tile(ui: &mut egui::Ui, spec: &TileSpec, w: f32) -> bool {
@@ -139,29 +139,29 @@ pub fn draw_home_hub(
             ui.vertical(|ui| {
                 ui.set_max_width(max_w);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Молоток · Документы").size(24.0).strong().color(Color32::from_rgb(20, 24, 34)));
+                    ui.label(RichText::new("Mtk · Documents").size(24.0).strong().color(Color32::from_rgb(20, 24, 34)));
                     ui.add_space(16.0);
-                    if has_open_tabs && ui.button("↩ Вернуться в редактор").clicked() {
+                    if has_open_tabs && ui.button("Back to Editor").clicked() {
                         result = Some((HubAction::NewDoc, true, false));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let flbl = if custom_fonts_count > 0 {
-                            format!("🔤 Мои шрифты ({custom_fonts_count})")
+                            format!("Custom Fonts ({custom_fonts_count})")
                         } else {
-                            "🔤 Папка шрифтов".into()
+                            "Fonts Folder".into()
                         };
-                        if ui.button(flbl).on_hover_text("Открыть папку fonts/ рядом с программой (подхват .ttf и .otf)").clicked() {
+                        if ui.button(flbl).on_hover_text("Open fonts/ folder next to executable (auto-loads .ttf and .otf)").clicked() {
                             open_fonts_dir = true;
                         }
                     });
                 });
-                ui.label(RichText::new("Локальный офисный комбайн — без облака, подписок и скрытых угроз").size(13.5).color(Color32::from_rgb(100, 108, 122)));
+                ui.label(RichText::new("Local-first document suite — no cloud, no subscriptions, no hidden risks").size(13.5).color(Color32::from_rgb(100, 108, 122)));
                 ui.add_space(16.0);
 
                 let gap = 14.0;
                 let tile_w = ((max_w - gap * 2.0) / 3.0).floor();
 
-                ui.label(RichText::new("СОЗДАНИЕ И ВЁРСТКА").size(11.5).strong().color(Color32::from_rgb(110, 118, 132)));
+                ui.label(RichText::new("CREATE & LAYOUT").size(11.5).strong().color(Color32::from_rgb(110, 118, 132)));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
@@ -173,7 +173,7 @@ pub fn draw_home_hub(
                 });
 
                 ui.add_space(20.0);
-                ui.label(RichText::new("СБОРКА И БЕЗОПАСНОСТЬ").size(11.5).strong().color(Color32::from_rgb(110, 118, 132)));
+                ui.label(RichText::new("ASSEMBLY & SECURITY").size(11.5).strong().color(Color32::from_rgb(110, 118, 132)));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
@@ -188,7 +188,7 @@ pub fn draw_home_hub(
                     ui.add_space(24.0);
                     ui.separator();
                     ui.add_space(10.0);
-                    ui.label(RichText::new("НЕДАВНИЕ ДОКУМЕНТЫ").size(11.5).strong().color(Color32::from_rgb(110, 118, 132)));
+                    ui.label(RichText::new("RECENT DOCUMENTS").size(11.5).strong().color(Color32::from_rgb(110, 118, 132)));
                     ui.add_space(6.0);
                     for (idx, p) in recents.iter().enumerate() {
                         let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("Файл");

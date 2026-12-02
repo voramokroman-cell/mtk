@@ -1,4 +1,4 @@
-﻿use crate::artist::Artist;
+use crate::artist::Artist;
 use crate::gost::{apply_gost, draw_gost_window, GostKind, GostState};
 use crate::home_hub::{draw_home_hub, HubAction};
 use crate::io_guard::{open_any, save_any};
@@ -43,7 +43,7 @@ impl MtkApp {
             gost: GostState::default(),
             xray_open: false,
             artist: Artist::default(),
-            status_msg: "Готов к работе • Все шрифты встроены в программу".into(),
+            status_msg: "Ready • All fonts embedded in binary".into(),
             recent_files: Vec::new(),
             custom_fonts_count,
         }
@@ -64,12 +64,12 @@ impl MtkApp {
                 let findings = d.xray.findings_count();
                 self.status_msg = if findings > 0 {
                     format!(
-                        "Открыт: {} • 🔍 Рентген: найдено {} скрытых свойств",
+                        "Opened: {} • X-Ray: {} hidden properties found",
                         path.display(),
                         findings
                     )
                 } else {
-                    format!("Открыт: {} • Документ чист", path.display())
+                    format!("Opened: {} • Document clean", path.display())
                 };
                 self.push_recent(path);
                 self.artist.reset_view();
@@ -209,7 +209,7 @@ impl MtkApp {
             doc.blocks.push(blk);
             self.artist.selected_img = Some(doc.blocks.len() - 1);
             self.artist.invalidate_layout();
-            self.status_msg = "Картинка добавлена и выделена. Перетащите её или уберите фон.".into();
+            self.status_msg = "Image added and selected. Drag to move or remove background.".into();
         }
     }
     fn quick_print(&mut self) {
@@ -231,17 +231,17 @@ impl MtkApp {
             {
                 let _ = std::process::Command::new("xdg-open").arg(&tmp).spawn();
             }
-            self.status_msg = "Открыто в программе просмотра для печати".into();
+            self.status_msg = "Opened in system viewer for printing".into();
         }
     }
 
     fn mode_label(m: HubAction) -> &'static str {
         match m {
-            HubAction::NewDoc | HubAction::OpenFile | HubAction::OpenRecent(_) => "Редактор",
-            HubAction::NewGost => "ГОСТ-мастер",
-            HubAction::ImposeAndMerge => "Склейка и спуск полос",
-            HubAction::XrayAudit => "Рентген и очистка",
-            HubAction::StampCensorScan => "Печать, ПДн и «Как скан»",
+            HubAction::NewDoc | HubAction::OpenFile | HubAction::OpenRecent(_) => "Editor",
+            HubAction::NewGost => "Layout Standards",
+            HubAction::ImposeAndMerge => "Merge & Imposition",
+            HubAction::XrayAudit => "X-Ray & Sanitize",
+            HubAction::StampCensorScan => "Stamp, Redact & Scan",
         }
     }
 }
@@ -361,7 +361,7 @@ impl eframe::App for MtkApp {
             ToolCmd::CloseDoc => {
                 self.docs[self.active] = DocumentState::new_notepad();
                 self.artist.reset_view();
-                self.status_msg = "Документ закрыт • Открыт чистый лист".into();
+                self.status_msg = "Document closed • Blank sheet opened".into();
             }
             ToolCmd::InsertTable => {
                 let d = &mut self.docs[self.active];
@@ -384,10 +384,10 @@ impl eframe::App for MtkApp {
                         crate::raster_ops::strip_stamp_background(im);
                         self.artist.selected_img = Some(bi);
                         self.artist.invalidate_layout();
-                        self.status_msg = "Фон печати удалён (сделан прозрачным)".into();
+                        self.status_msg = "Stamp background removed (transparent)".into();
                     }
                 } else {
-                    self.status_msg = "Сначала добавьте или выберите картинку печати".into();
+                    self.status_msg = "Add or select a stamp image first".into();
                 }
             }
             ToolCmd::RotateSelectedImg => {
@@ -399,10 +399,10 @@ impl eframe::App for MtkApp {
                         crate::raster_ops::rotate_image_90(im);
                         self.artist.selected_img = Some(bi);
                         self.artist.invalidate_layout();
-                        self.status_msg = "Картинка повёрнута на 90°".into();
+                        self.status_msg = "Image rotated 90 deg".into();
                     }
                 } else {
-                    self.status_msg = "Выберите картинку или скан для поворота".into();
+                    self.status_msg = "Select an image or scan to rotate".into();
                 }
             }
             ToolCmd::ClearRedactions => {
@@ -410,7 +410,7 @@ impl eframe::App for MtkApp {
                     d.push_undo();
                     d.redactions.clear();
                 }
-                self.status_msg = "Все плашки цензуры очищены".into();
+                self.status_msg = "All redaction boxes cleared".into();
             }
             ToolCmd::BurnRedactionsKeep | ToolCmd::BurnRedactionsCut => {
                 let keep = matches!(cmd, ToolCmd::BurnRedactionsKeep);
@@ -418,7 +418,7 @@ impl eframe::App for MtkApp {
                     let sheets = self.artist.ensure_sheets(ctx, doc).to_vec();
                     crate::raster_ops::burn_redactions_permanent(doc, &sheets, keep, true);
                     self.artist.invalidate_layout();
-                    self.status_msg = "Данные необратимо выжжены • История отмены очищена".into();
+                    self.status_msg = "Data permanently purged • Undo history cleared".into();
                 }
             }
             ToolCmd::ExportScanPdf => {
@@ -458,7 +458,7 @@ impl eframe::App for MtkApp {
         let mode_title = Self::mode_label(self.mode);
         egui::TopBottomPanel::bottom("mtk_status").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Режим: {mode_title}")).strong());
+                ui.label(RichText::new(format!("Mode: {mode_title}")).strong());
                 ui.separator();
                 if let Some(d) = self.docs.get(self.active) {
                     let w: usize = d.blocks.iter().map(|b| match b {
@@ -467,14 +467,14 @@ impl eframe::App for MtkApp {
                         DocBlock::Img(_) => 0,
                     }).sum();
                     ui.label(format!(
-                        "Стр.: {} • Слов: {w} • Формат: {} мм",
+                        "Page: {} • Words: {w} • Size: {} mm",
                         self.artist.active_page + 1,
                         d.geom.format_label()
                     ));
                     let xc = d.xray.findings_count();
                     if xc > 0 {
                         ui.separator();
-                        if ui.link(RichText::new(format!("🔍 Рентген: {xc}")).color(Color32::from_rgb(190, 95, 10))).clicked() {
+                        if ui.link(RichText::new(format!("X-Ray: {xc}")).color(Color32::from_rgb(190, 95, 10))).clicked() {
                             self.xray_open = true;
                         }
                     }

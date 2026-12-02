@@ -256,7 +256,7 @@ pub fn draw_tabs(ctx: &egui::Context, titles: &[String], active: usize) -> ToolC
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("Все инструменты").strong()).clicked() {
+                if ui.button(RichText::new("All Tools").strong()).clicked() {
                     cmd = ToolCmd::GoHome;
                 }
                 ui.separator();
@@ -283,7 +283,7 @@ pub fn draw_tabs(ctx: &egui::Context, titles: &[String], active: usize) -> ToolC
                             });
                         });
                 }
-                if ui.button("+").on_hover_text("Новая вкладка").clicked() {
+                if ui.button("+").on_hover_text("New Tab").clicked() {
                     cmd = ToolCmd::NewDoc;
                 }
             });
@@ -310,48 +310,48 @@ pub fn draw_toolbar(
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                if vec_icon_btn(ui, VecIcon::Open, LayerTone::Neutral, false, true, "Открыть документ (Ctrl+O)") { cmd = ToolCmd::Open; }
-                if vec_icon_btn(ui, VecIcon::Save, LayerTone::Neutral, false, true, "Сохранить как... (Ctrl+S)") { cmd = ToolCmd::SaveAs; }
-                if vec_icon_btn(ui, VecIcon::Clear, LayerTone::Neutral, false, true, "Очистить лист и начать заново") { cmd = ToolCmd::CloseDoc; }
+                if vec_icon_btn(ui, VecIcon::Open, LayerTone::Neutral, false, true, "Open Document (Ctrl+O)") { cmd = ToolCmd::Open; }
+                if vec_icon_btn(ui, VecIcon::Save, LayerTone::Neutral, false, true, "Save As... (Ctrl+S)") { cmd = ToolCmd::SaveAs; }
+                if vec_icon_btn(ui, VecIcon::Clear, LayerTone::Neutral, false, true, "Clear sheet and start over") { cmd = ToolCmd::CloseDoc; }
                 ui.separator();
 
                 if mode == HubAction::ImposeAndMerge {
-                    if vec_icon_btn(ui, VecIcon::Merge, LayerTone::MediaRed, false, true, "Склеить несколько файлов в один PDF") { cmd = ToolCmd::MergePdf; }
-                    if vec_icon_btn(ui, VecIcon::Impose, LayerTone::MediaRed, false, true, "Спуск полос: 2 стр. А5 на лист А4 (PDF)") { cmd = ToolCmd::ImposeA5ToA4; }
-                    if vec_icon_btn(ui, VecIcon::Image, LayerTone::MediaRed, false, true, "Добавить скан или картинку") { cmd = ToolCmd::AddImage; }
-                    if vec_icon_btn(ui, VecIcon::Rotate, LayerTone::MediaRed, false, true, "Повернуть выбранную картинку на 90°") { cmd = ToolCmd::RotateSelectedImg; }
+                    if vec_icon_btn(ui, VecIcon::Merge, LayerTone::MediaRed, false, true, "Merge multiple files into one PDF") { cmd = ToolCmd::MergePdf; }
+                    if vec_icon_btn(ui, VecIcon::Impose, LayerTone::MediaRed, false, true, "Imposition: 2x A5 pages onto A4 (PDF)") { cmd = ToolCmd::ImposeA5ToA4; }
+                    if vec_icon_btn(ui, VecIcon::Image, LayerTone::MediaRed, false, true, "Add scan or image") { cmd = ToolCmd::AddImage; }
+                    if vec_icon_btn(ui, VecIcon::Rotate, LayerTone::MediaRed, false, true, "Rotate selected image 90 deg") { cmd = ToolCmd::RotateSelectedImg; }
                     ui.separator();
                     let xray_cnt = doc.xray.findings_count();
-                    let xray_lbl = if xray_cnt > 0 { format!("Рентген ({xray_cnt})") } else { "Рентген".into() };
+                    let xray_lbl = if xray_cnt > 0 { format!("X-Ray ({xray_cnt})") } else { "X-Ray".into() };
                     if ui.button(RichText::new(xray_lbl).color(Color32::from_rgb(15, 110, 145))).clicked() { cmd = ToolCmd::ToggleXray; }
                     return;
                 }
 
                 if mode == HubAction::StampCensorScan {
-                    if vec_icon_btn(ui, VecIcon::Image, LayerTone::MediaRed, false, true, "Загрузить картинку печати или подписи") { cmd = ToolCmd::AddImage; }
-                    if vec_icon_btn(ui, VecIcon::Wand, LayerTone::MediaRed, false, true, "Убрать белый/серый фон со скана печати") { cmd = ToolCmd::StripStampBg; }
-                    if vec_icon_btn(ui, VecIcon::Rotate, LayerTone::MediaRed, false, true, "Повернуть выбранную картинку на 90°") { cmd = ToolCmd::RotateSelectedImg; }
+                    if vec_icon_btn(ui, VecIcon::Image, LayerTone::MediaRed, false, true, "Upload stamp or signature image") { cmd = ToolCmd::AddImage; }
+                    if vec_icon_btn(ui, VecIcon::Wand, LayerTone::MediaRed, false, true, "Remove white/gray background from stamp") { cmd = ToolCmd::StripStampBg; }
+                    if vec_icon_btn(ui, VecIcon::Rotate, LayerTone::MediaRed, false, true, "Rotate selected image 90 deg") { cmd = ToolCmd::RotateSelectedImg; }
                     ui.separator();
-                    if vec_icon_btn(ui, VecIcon::Redact, LayerTone::MediaRed, st.redact_mode, true, "Режим разметки плашек цензуры ПДн") {
+                    if vec_icon_btn(ui, VecIcon::Redact, LayerTone::MediaRed, st.redact_mode, true, "Redaction box drawing mode (PII)") {
                         st.redact_mode = !st.redact_mode;
                     }
                     let has_red = !doc.redactions.is_empty();
-                    if vec_icon_btn(ui, VecIcon::Burn, LayerTone::MediaRed, false, has_red, "Необратимо выжечь выделенные данные") {
+                    if vec_icon_btn(ui, VecIcon::Burn, LayerTone::MediaRed, false, has_red, "Permanently burn redacted areas") {
                         st.burn_confirm_open = true;
                     }
-                    if vec_icon_btn(ui, VecIcon::Clear, LayerTone::MediaRed, false, has_red, "Снять все плашки цензуры") {
+                    if vec_icon_btn(ui, VecIcon::Clear, LayerTone::MediaRed, false, has_red, "Clear all redaction boxes") {
                         cmd = ToolCmd::ClearRedactions;
                     }
                     ui.separator();
-                    if vec_icon_btn(ui, VecIcon::Scan, LayerTone::MediaRed, false, true, "Сохранить «Как скан» (растровый PDF)") { cmd = ToolCmd::ExportScanPdf; }
-                    if vec_icon_btn(ui, VecIcon::Pdf, LayerTone::Neutral, false, true, "Экспортировать в векторный PDF") { cmd = ToolCmd::ExportPdf; }
+                    if vec_icon_btn(ui, VecIcon::Scan, LayerTone::MediaRed, false, true, "Save As Scan (rasterized PDF)") { cmd = ToolCmd::ExportScanPdf; }
+                    if vec_icon_btn(ui, VecIcon::Pdf, LayerTone::Neutral, false, true, "Export vector PDF") { cmd = ToolCmd::ExportPdf; }
                     return;
                 }
                 let is_land = doc.landscape_pages.contains(&active_page);
                 let ori_tip = if is_land {
-                    format!("Лист {}: Альбомная (нажмите для Книжной)", active_page + 1)
+                    format!("Page {}: Landscape (click for Portrait)", active_page + 1)
                 } else {
-                    format!("Лист {}: Книжная (нажмите для Альбомной)", active_page + 1)
+                    format!("Page {}: Portrait (click for Landscape)", active_page + 1)
                 };
                 if vec_icon_btn(ui, VecIcon::PageOri, LayerTone::Neutral, is_land, true, &ori_tip) {
                     doc.push_undo();
@@ -364,9 +364,9 @@ pub fn draw_toolbar(
                 ui.separator();
 
                 let sel = has_selection(doc);
-                if vec_icon_btn(ui, VecIcon::Copy, LayerTone::TextBlue, false, sel, "Копировать выделенный текст (Ctrl+C)") { copy_selection(doc); }
-                if vec_icon_btn(ui, VecIcon::Paste, LayerTone::TextBlue, false, true, "Вставить из буфера обмена (Ctrl+V)") { paste_clipboard(doc); }
-                if vec_icon_btn(ui, VecIcon::Undo, LayerTone::Neutral, false, !doc.undo_stack.is_empty(), "Отменить действие (Ctrl+Z)") { doc.undo(); }
+                if vec_icon_btn(ui, VecIcon::Copy, LayerTone::TextBlue, false, sel, "Copy selection (Ctrl+C)") { copy_selection(doc); }
+                if vec_icon_btn(ui, VecIcon::Paste, LayerTone::TextBlue, false, true, "Paste from clipboard (Ctrl+V)") { paste_clipboard(doc); }
+                if vec_icon_btn(ui, VecIcon::Undo, LayerTone::Neutral, false, !doc.undo_stack.is_empty(), "Undo (Ctrl+Z)") { doc.undo(); }
                 ui.separator();
 
                 let fonts = ["PT Astra Serif", "PT Astra Sans", "PT Mono"];
@@ -391,66 +391,63 @@ pub fn draw_toolbar(
                             }
                         }
                     });
-                if ui.add_sized([26.0, 26.0], egui::Button::new(RichText::new("Ж").strong())).on_hover_text("Полужирный (Ctrl+B)").clicked() {
+                if ui.add_sized([26.0, 26.0], egui::Button::new(RichText::new("B").strong())).on_hover_text("Bold (Ctrl+B)").clicked() {
                     style_selection(doc, None, None, true, false);
                 }
-                if ui.add_sized([26.0, 26.0], egui::Button::new(RichText::new("К").italics())).on_hover_text("Курсив (Ctrl+I)").clicked() {
+                if ui.add_sized([26.0, 26.0], egui::Button::new(RichText::new("I").italics())).on_hover_text("Italic (Ctrl+I)").clicked() {
                     style_selection(doc, None, None, false, true);
                 }
                 ui.separator();
 
                 let cur_al = doc.blocks.get(doc.cursor_block).and_then(|b| if let DocBlock::Para(p) = b { Some(p.align) } else { None }).unwrap_or(TextAlign::Left);
                 for (al, ic, tip) in [
-                    (TextAlign::Left, VecIcon::AlignL, "По левому краю"),
-                    (TextAlign::Center, VecIcon::AlignC, "По центру"),
-                    (TextAlign::Right, VecIcon::AlignR, "По правому краю"),
-                    (TextAlign::Justify, VecIcon::AlignJ, "По ширине"),
+                    (TextAlign::Left, VecIcon::AlignL, "Align Left"),
+                    (TextAlign::Center, VecIcon::AlignC, "Align Center"),
+                    (TextAlign::Right, VecIcon::AlignR, "Align Right"),
+                    (TextAlign::Justify, VecIcon::AlignJ, "Justify"),
                 ] {
-                    if vec_icon_btn(ui, ic, LayerTone::TextBlue, cur_al == al, true, tip) {
-                        doc.push_undo();
-                        if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(doc.cursor_block) { p.align = al; }
-                    }
+                    if vec_icon_btn(ui, ic, LayerTone::TextBlue, cur_al == al, true, tip) { crate::clipboard::set_align_for_selection(doc, al); }
                 }
-                if vec_icon_btn(ui, VecIcon::Heading, LayerTone::TextBlue, false, true, "Оформить как заголовок") {
+                if vec_icon_btn(ui, VecIcon::Heading, LayerTone::TextBlue, false, true, "Format as Heading") {
                     set_role_for_selection(doc, BlockRole::Heading, TextAlign::Center);
                 }
-                if vec_icon_btn(ui, VecIcon::BodyText, LayerTone::TextBlue, false, true, "Обычный текст абзаца") {
+                if vec_icon_btn(ui, VecIcon::BodyText, LayerTone::TextBlue, false, true, "Body Text") {
                     set_role_for_selection(doc, BlockRole::Body, TextAlign::Left);
                 }
                 ui.separator();
 
-                if vec_icon_btn(ui, VecIcon::Image, LayerTone::MediaRed, false, true, "Вставить картинку или скан печати") { cmd = ToolCmd::AddImage; }
-                if vec_icon_btn(ui, VecIcon::Table, LayerTone::TextBlue, st.table_open, true, "Вставить таблицу") { st.table_open = !st.table_open; }
+                if vec_icon_btn(ui, VecIcon::Image, LayerTone::MediaRed, false, true, "Insert image or stamp scan") { cmd = ToolCmd::AddImage; }
+                if vec_icon_btn(ui, VecIcon::Table, LayerTone::TextBlue, st.table_open, true, "Insert table") { st.table_open = !st.table_open; }
                 ui.separator();
 
                 let xray_cnt = doc.xray.findings_count();
-                let xray_lbl = if xray_cnt > 0 { format!("Рентген ({xray_cnt})") } else { "Рентген".into() };
+                let xray_lbl = if xray_cnt > 0 { format!("X-Ray ({xray_cnt})") } else { "X-Ray".into() };
                 if ui.button(RichText::new(xray_lbl).color(if xray_cnt > 0 { Color32::from_rgb(190, 60, 20) } else { Color32::from_rgb(15, 110, 145) }))
-                    .on_hover_text("Аудит скрытых метаданных, макросов и стерильный экспорт")
+                    .on_hover_text("Audit hidden metadata, macros & clean export")
                     .clicked()
                 {
                     cmd = ToolCmd::ToggleXray;
                 }
-                let gost_lbl = if mode == HubAction::NewGost { gost_kind.title() } else { "ГОСТ" };
-                if ui.button(gost_lbl).on_hover_text("Проверка и выравнивание полей/шрифта по ГОСТ, ISO, APA, MLA").clicked() {
+                let gost_lbl = if mode == HubAction::NewGost { gost_kind.title() } else { "Presets" };
+                if ui.button(gost_lbl).on_hover_text("Check & apply ISO, DIN, APA, MLA, GOST layout standards").clicked() {
                     cmd = ToolCmd::ToggleGost;
                 }
                 ui.separator();
 
-                if vec_icon_btn(ui, VecIcon::Search, LayerTone::TextBlue, st.find_open, true, "Найти и заменить (Ctrl+F)") { st.find_open = !st.find_open; }
-                if vec_icon_btn(ui, VecIcon::Print, LayerTone::Neutral, false, true, "Быстрая печать (Ctrl+P)") { cmd = ToolCmd::QuickPrint; }
-                if vec_icon_btn(ui, VecIcon::Pdf, LayerTone::Neutral, false, true, "Экспортировать в PDF") { cmd = ToolCmd::ExportPdf; }
+                if vec_icon_btn(ui, VecIcon::Search, LayerTone::TextBlue, st.find_open, true, "Find & Replace (Ctrl+F)") { st.find_open = !st.find_open; }
+                if vec_icon_btn(ui, VecIcon::Print, LayerTone::Neutral, false, true, "Quick Print (Ctrl+P)") { cmd = ToolCmd::QuickPrint; }
+                if vec_icon_btn(ui, VecIcon::Pdf, LayerTone::Neutral, false, true, "Export to PDF") { cmd = ToolCmd::ExportPdf; }
             });
 
             if st.find_open {
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label("Найти:");
+                    ui.label("Find:");
                     let r = ui.add(egui::TextEdit::singleline(&mut doc.search_query).desired_width(140.0));
                     if r.changed() { st.find_cursor = 0; }
                     let matches = find_matches(doc);
                     ui.label(RichText::new(format!("({})", matches.len())).color(Color32::GRAY));
-                    if ui.button("Далее").clicked() && !matches.is_empty() {
+                    if ui.button("Next").clicked() && !matches.is_empty() {
                         let idx = st.find_cursor % matches.len();
                         let (bi, cs, ce) = matches.get(idx).copied().unwrap_or((0, 0, 0));
                         doc.anchor = Some((bi, cs));
@@ -458,9 +455,9 @@ pub fn draw_toolbar(
                         doc.cursor_char = ce;
                         st.find_cursor = idx + 1;
                     }
-                    ui.label("Заменить на:");
+                    ui.label("Replace:");
                     ui.add(egui::TextEdit::singleline(&mut st.replace_txt).desired_width(120.0));
-                    if ui.button("Заменить").clicked() && !matches.is_empty() {
+                    if ui.button("Replace").clicked() && !matches.is_empty() {
                         let cur_idx = if st.find_cursor == 0 { 0 } else { (st.find_cursor - 1) % matches.len() };
                         let (bi, cs, ce) = matches.get(cur_idx).copied().unwrap_or((0, 0, 0));
                         doc.anchor = Some((bi, cs));
@@ -475,12 +472,12 @@ pub fn draw_toolbar(
             if st.table_open {
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label("Строк:");
+                    ui.label("Rows:");
                     ui.add(egui::DragValue::new(&mut st.tbl_rows).range(1..=30));
-                    ui.label("Столбцов:");
+                    ui.label("Cols:");
                     ui.add(egui::DragValue::new(&mut st.tbl_cols).range(1..=12));
-                    ui.checkbox(&mut st.tbl_borders, "Видимые границы");
-                    if ui.button("Вставить таблицу").clicked() {
+                    ui.checkbox(&mut st.tbl_borders, "Visible borders");
+                    if ui.button("Insert table").clicked() {
                         st.table_open = false;
                         cmd = ToolCmd::InsertTable;
                     }
@@ -489,26 +486,26 @@ pub fn draw_toolbar(
         });
     if st.burn_confirm_open {
         let mut open = st.burn_confirm_open;
-        egui::Window::new("Необратимое выжигание данных")
+        egui::Window::new("Permanent Data Redaction (Burn)")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label("Выделенные области будут физически удалены из текста, таблиц и картинок.");
-                ui.colored_label(Color32::from_rgb(190, 45, 45), "Внимание: отменить это действие через Ctrl+Z будет невозможно!");
+                ui.label("Selected areas will be physically purged from text, tables, and images.");
+                ui.colored_label(Color32::from_rgb(190, 45, 45), "Warning: This action cannot be undone with Ctrl+Z!");
                 ui.add_space(10.0);
-                if ui.button(RichText::new("Заменить на █ (сохранить вёрстку)").strong()).clicked() {
+                if ui.button(RichText::new("Replace with █ (preserve layout)").strong()).clicked() {
                     st.burn_confirm_open = false;
                     cmd = ToolCmd::BurnRedactionsKeep;
                 }
                 ui.add_space(4.0);
-                if ui.button("Вырезать полностью (сдвинуть текст)").clicked() {
+                if ui.button("Cut completely (reflow text)").clicked() {
                     st.burn_confirm_open = false;
                     cmd = ToolCmd::BurnRedactionsCut;
                 }
                 ui.add_space(4.0);
-                if ui.button("Отмена").clicked() {
+                if ui.button("Cancel").clicked() {
                     st.burn_confirm_open = false;
                 }
             });

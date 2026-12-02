@@ -61,7 +61,7 @@ pub fn draw_left_pages_panel(
                 st_ui.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(12.5));
                 st_ui.spacing.button_padding = egui::vec2(8.0, 5.0);
                 st_ui.spacing.item_spacing.y = 6.0;
-                ui.label(RichText::new(format!("Страницы ({})", sheets.len())).size(16.0).strong());
+                ui.label(RichText::new(format!("Pages ({})", sheets.len())).size(16.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("«").on_hover_text("Свернуть панель").clicked() {
                         st.left_open = false;
@@ -69,10 +69,10 @@ pub fn draw_left_pages_panel(
                 });
             });
             ui.add_space(4.0);
-            if ui.button("Добавить скан / файл").clicked() {
+            if ui.button("+ Add Scan / File").clicked() {
                 cmd = PanelCmd::AddFileMerge;
             }
-            if ui.button("Спуск 2×А5 -> А4").clicked() {
+            if ui.button("2x A5 -> A4 Imposition").clicked() {
                 cmd = PanelCmd::ImposeA5;
             }
             ui.separator();
@@ -94,7 +94,7 @@ pub fn draw_left_pages_panel(
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("Стр. {}", si + 1)).strong().size(12.0));
+                                ui.label(RichText::new(format!("P. {}", si + 1)).strong().size(12.0));
                                 ui.label(RichText::new(sh.geom.format_label()).size(11.5).color(Color32::GRAY));
                             });
                             let preview: String = sh.boxes.iter().filter_map(|b| {
@@ -105,7 +105,7 @@ pub fn draw_left_pages_panel(
                                 }
                             }).take(2).collect::<Vec<_>>().join(" ");
                             let short: String = preview.chars().take(42).collect();
-                            let lbl = if short.is_empty() { "[Пустой лист / скан]" } else { short.as_str() };
+                            let lbl = if short.is_empty() { "[Blank page / scan]" } else { short.as_str() };
                             ui.label(RichText::new(lbl).size(10.5).color(Color32::from_rgb(90, 96, 108)));
                         })
                         .response
@@ -131,29 +131,29 @@ fn draw_xray_hub_card(ui: &mut egui::Ui, doc: &DocumentState) -> bool {
         if x.pdf_scripts_or_embeds > 0 { items.push(format!("скрипты/вложения ({})", x.pdf_scripts_or_embeds)); }
         (
             Color32::from_rgb(220, 38, 38),
-            "УГРОЗА БЕЗОПАСНОСТИ",
-            "Найдены скрытые угрозы".to_string(),
+            "SECURITY ALERT",
+            "Hidden threats detected".to_string(),
             format!("Обнаружено: {}. Рекомендуется аудит перед отправкой.", items.join(", ")),
         )
     } else if total > 0 {
         let mut items = Vec::new();
-        if !x.author.is_empty() { items.push("автор"); }
-        if !x.company.is_empty() { items.push("организация"); }
-        if !x.generator_app.is_empty() { items.push("ПО"); }
-        if x.comments_count > 0 { items.push("комментарии"); }
-        if x.external_links > 0 { items.push("внешние ссылки"); }
+        if !x.author.is_empty() { items.push("author"); }
+        if !x.company.is_empty() { items.push("company"); }
+        if !x.generator_app.is_empty() { items.push("software metadata"); }
+        if x.comments_count > 0 { items.push("comments"); }
+        if x.external_links > 0 { items.push("external links"); }
         (
             Color32::from_rgb(217, 119, 6),
-            "МЕТАДАННЫЕ",
-            format!("Найдены следы ({total})"),
-            format!("В файле остались: {}. Нажмите, чтобы посмотреть или вычистить.", items.join(", ")),
+            "METADATA",
+            format!("Traces found ({total})"),
+            format!("Found in file: {}. Click to inspect or sanitize.", items.join(", ")),
         )
     } else {
         (
             Color32::from_rgb(22, 163, 74),
-            "АУДИТ РЕНТГЕНА",
-            "Документ чист".to_string(),
-            "Макросов, скрытого текста и личных метаданных не найдено.".to_string(),
+            "X-RAY AUDIT",
+            "Document is clean".to_string(),
+            "No macros, hidden text, or personal metadata found.".to_string(),
         )
     };
 
@@ -227,7 +227,7 @@ pub fn draw_right_inspector_panel(
                 st_ui.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(12.5));
                 st_ui.spacing.button_padding = egui::vec2(8.0, 5.0);
                 st_ui.spacing.item_spacing.y = 6.0;
-                ui.label(RichText::new("Инспектор").size(16.0).strong());
+                ui.label(RichText::new("Inspector").size(16.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("»").on_hover_text("Свернуть панель").clicked() {
                         st.right_open = false;
@@ -239,27 +239,27 @@ pub fn draw_right_inspector_panel(
             egui::ScrollArea::vertical().id_salt("right_insp_scroll").show(ui, |ui| {
                 if let Some(bi) = *selected_img {
                     if let Some(DocBlock::Img(im)) = doc.blocks.get_mut(bi) {
-                        ui.label(RichText::new(if im.is_stamp { "Свойства печати" } else { "Свойства картинки" }).strong());
+                        ui.label(RichText::new(if im.is_stamp { "Stamp Properties" } else { "Image Properties" }).strong());
                         ui.separator();
                         let mut changed = false;
-                        ui.label("Яркость:");
+                        ui.label("Brightness:");
                         changed |= ui.add(egui::Slider::new(&mut im.brightness, -80.0..=80.0)).changed();
-                        ui.label("Контраст:");
+                        ui.label("Contrast:");
                         changed |= ui.add(egui::Slider::new(&mut im.contrast, 0.4..=2.2)).changed();
-                        ui.label("Прозрачность:");
+                        ui.label("Opacity:");
                         changed |= ui.add(egui::Slider::new(&mut im.opacity, 0.15..=1.0)).changed();
-                        changed |= ui.checkbox(&mut im.tint_blue, "Синие чернила (оттиск)").changed();
+                        changed |= ui.checkbox(&mut im.tint_blue, "Blue Ink Tint (Stamp)").changed();
                         if changed {
                             apply_image_color_fx(im);
                         }
                         ui.add_space(6.0);
-                        if ui.button("Убрать белый фон").clicked() {
+                        if ui.button("Remove White Background").clicked() {
                             strip_stamp_background(im);
                         }
-                        if ui.button("Повернуть на 90°").clicked() {
+                        if ui.button("Rotate 90 deg").clicked() {
                             rotate_image_90(im);
                         }
-                        if ui.button("Сбросить цвет").clicked() {
+                        if ui.button("Reset Color").clicked() {
                             im.brightness = 0.0;
                             im.contrast = 1.0;
                             im.opacity = 1.0;
@@ -267,9 +267,9 @@ pub fn draw_right_inspector_panel(
                             apply_image_color_fx(im);
                         }
                         ui.add_space(4.0);
-                        ui.checkbox(&mut im.is_stamp, "Поверх текста (штамп)");
+                        ui.checkbox(&mut im.is_stamp, "Overlay Text (Stamp)");
                         ui.add_space(6.0);
-                        ui.label(RichText::new("Размер и масштаб").strong());
+                        ui.label(RichText::new("Size & Scale").strong());
                         ui.separator();
                         let aspect = if im.height_px > 0 {
                             im.width_px as f32 / im.height_px as f32
@@ -280,14 +280,14 @@ pub fn draw_right_inspector_panel(
                         };
                         let base_w = (im.width_px as f32 * 0.264).clamp(15.0, 180.0);
                         let mut pct = (im.w_mm / base_w * 100.0).clamp(10.0, 250.0);
-                        if ui.add(egui::Slider::new(&mut pct, 10.0..=250.0).suffix("%").text("Масштаб")).changed() {
+                        if ui.add(egui::Slider::new(&mut pct, 10.0..=250.0).suffix("%").text("Scale")).changed() {
                             let new_w = (base_w * pct / 100.0).clamp(10.0, 200.0);
                             im.w_mm = new_w;
                             if st.lock_aspect {
                                 im.h_mm = (new_w / aspect.max(0.05)).clamp(10.0, 280.0);
                             }
                         }
-                        ui.checkbox(&mut st.lock_aspect, "Сохранять пропорции");
+                        ui.checkbox(&mut st.lock_aspect, "Lock aspect ratio");
                         ui.horizontal(|ui| {
                             ui.label("Ш:");
                             if ui.add(egui::DragValue::new(&mut im.w_mm).range(10.0..=200.0).speed(0.5).suffix(" мм")).changed() && st.lock_aspect {
@@ -299,7 +299,7 @@ pub fn draw_right_inspector_panel(
                             }
                         });
                         ui.add_space(6.0);
-                        ui.label(RichText::new("Сжать до DPI").strong());
+                        ui.label(RichText::new("Downsample DPI").strong());
                         ui.separator();
                         let cur_dpi = if im.w_mm > 0.1 { (im.width_px as f32 / (im.w_mm / 25.4)).round() as u32 } else { 0 };
                         ui.label(RichText::new(format!("Текущее: ~{} DPI ({}×{} px)", cur_dpi, im.width_px, im.height_px)).size(12.5).color(Color32::GRAY));
@@ -313,7 +313,7 @@ pub fn draw_right_inspector_panel(
                         });
                     }
                 } else {
-                    ui.label(RichText::new("Текст и абзац").strong());
+                    ui.label(RichText::new("Text & Paragraph").strong());
                     ui.separator();
                     let mut cur_pt = 14.0_f32;
                     let mut cur_font = "PT Astra Serif".to_string();
@@ -328,13 +328,13 @@ pub fn draw_right_inspector_panel(
                         }
                     }
                     ui.horizontal(|ui| {
-                        ui.label("Кегль:");
+                        ui.label("Size:");
                         if ui.add(egui::DragValue::new(&mut cur_pt).range(8.0..=48.0).speed(0.5)).changed() {
                             doc.push_undo();
                             style_selection(doc, None, Some(cur_pt), false, false);
                         }
-                        if ui.button("Ж").clicked() { doc.push_undo(); style_selection(doc, None, None, true, false); }
-                        if ui.button("К").clicked() { doc.push_undo(); style_selection(doc, None, None, false, true); }
+                        if ui.button("B").clicked() { doc.push_undo(); style_selection(doc, None, None, true, false); }
+                        if ui.button("I").clicked() { doc.push_undo(); style_selection(doc, None, None, false, true); }
                     });
                     egui::ComboBox::from_id_salt("insp_font")
                         .selected_text(&cur_font)
@@ -348,29 +348,29 @@ pub fn draw_right_inspector_panel(
                         });
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if ui.selectable_label(cur_al == TextAlign::Left, "Л").clicked() { doc.push_undo(); if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(doc.cursor_block) { p.align = TextAlign::Left; } }
-                        if ui.selectable_label(cur_al == TextAlign::Center, "Ц").clicked() { doc.push_undo(); if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(doc.cursor_block) { p.align = TextAlign::Center; } }
-                        if ui.selectable_label(cur_al == TextAlign::Right, "П").clicked() { doc.push_undo(); if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(doc.cursor_block) { p.align = TextAlign::Right; } }
-                        if ui.selectable_label(cur_al == TextAlign::Justify, "Ш").clicked() { doc.push_undo(); if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(doc.cursor_block) { p.align = TextAlign::Justify; } }
+                        if ui.selectable_label(cur_al == TextAlign::Left, "Л").clicked() { crate::clipboard::set_align_for_selection(doc, TextAlign::Left); }
+                        if ui.selectable_label(cur_al == TextAlign::Center, "Ц").clicked() { crate::clipboard::set_align_for_selection(doc, TextAlign::Center); }
+                        if ui.selectable_label(cur_al == TextAlign::Right, "П").clicked() { crate::clipboard::set_align_for_selection(doc, TextAlign::Right); }
+                        if ui.selectable_label(cur_al == TextAlign::Justify, "Ш").clicked() { crate::clipboard::set_align_for_selection(doc, TextAlign::Justify); }
                     });
                     let mut indent = cur_fl > 1.0;
-                    if ui.checkbox(&mut indent, "Красная строка 12.5 мм").changed() {
+                    if ui.checkbox(&mut indent, "First-line indent 12.5 mm").changed() {
                         doc.push_undo();
                         if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(doc.cursor_block) {
                             p.first_line_mm = if indent { 12.5 } else { 0.0 };
                         }
                     }
                     ui.add_space(10.0);
-                    ui.label(RichText::new("Страница").strong());
+                    ui.label(RichText::new("Page").strong());
                     ui.separator();
                     let mut is_land = doc.landscape_pages.contains(&active_page);
-                    if ui.checkbox(&mut is_land, "Альбомная ориентация").changed() {
+                    if ui.checkbox(&mut is_land, "Landscape orientation").changed() {
                         doc.push_undo();
                         if is_land { doc.landscape_pages.push(active_page); } else { doc.landscape_pages.retain(|&p| p != active_page); }
                     }
-                    ui.checkbox(&mut doc.show_margin_guides, "Показывать поля");
+                    ui.checkbox(&mut doc.show_margin_guides, "Show margins");
                     ui.add_space(6.0);
-                    if ui.button("Загрузить печать / фото").clicked() {
+                    if ui.button("Upload Stamp / Image").clicked() {
                         cmd = PanelCmd::AddStamp;
                     }
                 }

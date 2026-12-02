@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+﻿use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 static NEXT_IMG_ID: AtomicU64 = AtomicU64::new(1);
@@ -36,6 +36,8 @@ pub struct Paragraph {
     pub align: TextAlign,
     pub role: BlockRole,
     pub first_line_mm: f32,
+    pub left_indent_mm: f32,
+    pub pos_mm: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +58,8 @@ pub struct ImageBlock {
     pub opacity: f32,
     pub tint_blue: bool,
 }
+#[derive(Clone, Debug)]
+pub struct PdfLine { pub page: usize, pub x0_mm: f32, pub y0_mm: f32, pub x1_mm: f32, pub y1_mm: f32, pub is_blue: bool }
 #[derive(Clone, Debug)]
 pub struct TableBlock {
     pub rows: Vec<Vec<String>>,
@@ -102,6 +106,8 @@ impl PageGeometry {
             self.clone()
         }
     }
+    pub fn canvas_w_mm(&self) -> f32 { (self.width_mm - self.margin_left_mm - self.margin_right_mm).max(20.0) }
+    pub fn canvas_h_mm(&self) -> f32 { (self.height_mm - self.margin_top_mm - self.margin_bottom_mm).max(20.0) }
     pub fn format_label(&self) -> String {
         format!(
             "{}x{}",
@@ -165,6 +171,7 @@ pub struct DocumentState {
     pub landscape_pages: Vec<usize>,
     pub page_breaks: Vec<(usize, usize)>,
     pub redactions: Vec<(usize, f32, f32, f32, f32)>,
+    pub pdf_lines: Vec<PdfLine>, pub fixed_pdf_boxes: Vec<(usize, crate::mtk_layout::MtkBox)>, pub has_pdf_raster: bool, pub pdf_underlays: Vec<ImageBlock>,
     pub undo_stack: Vec<(PageGeometry, Vec<DocBlock>, Vec<usize>, Vec<(usize, usize)>, Vec<(usize, f32, f32, f32, f32)>)>,
     pub show_margin_guides: bool,
     pub show_layer_tint: bool,
@@ -176,7 +183,7 @@ pub struct DocumentState {
 impl DocumentState {
     pub fn new_notepad() -> Self {
         Self {
-            title: "Новый.mtk".into(),
+            title: "Untitled.mtk".into(),
             source_path: None,
             geom: PageGeometry::a4(),
             blocks: vec![DocBlock::Para(Paragraph {
@@ -189,7 +196,7 @@ impl DocumentState {
                 }],
                 align: TextAlign::Left,
                 role: BlockRole::Body,
-                first_line_mm: 0.0,
+                first_line_mm: 0.0, left_indent_mm: 0.0, pos_mm: None,
             })],
             cursor_block: 0,
             cursor_char: 0,
@@ -197,6 +204,7 @@ impl DocumentState {
             landscape_pages: Vec::new(),
             page_breaks: Vec::new(),
             redactions: Vec::new(),
+            pdf_lines: Vec::new(), fixed_pdf_boxes: Vec::new(), has_pdf_raster: false, pdf_underlays: Vec::new(),
             undo_stack: Vec::new(),
             show_margin_guides: true,
             show_layer_tint: false,
@@ -217,7 +225,7 @@ impl DocumentState {
                 }],
                 align: TextAlign::Left,
                 role: BlockRole::Body,
-                first_line_mm: 0.0,
+                first_line_mm: 0.0, left_indent_mm: 0.0, pos_mm: None,
             }));
             self.cursor_block = 0;
             self.cursor_char = 0;
@@ -239,7 +247,7 @@ impl DocumentState {
                     }],
                     align: TextAlign::Left,
                     role: BlockRole::Body,
-                    first_line_mm: 0.0,
+                    first_line_mm: 0.0, left_indent_mm: 0.0, pos_mm: None,
                 }));
                 self.cursor_block = self.blocks.len() - 1;
                 self.cursor_char = 0;

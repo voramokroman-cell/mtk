@@ -1,4 +1,4 @@
-use crate::io_guard::{decode_text_smart, read_bounded, MAX_XML_BYTES, MAX_ZIP_ENTRIES};
+﻿use crate::io_guard::{decode_text_smart, read_bounded, MAX_XML_BYTES, MAX_ZIP_ENTRIES};
 use crate::model::{BlockRole, DocBlock, DocumentState, Paragraph, TableBlock, TextAlign, TextRun};
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -43,7 +43,7 @@ pub fn open_txt_bytes(bytes: &[u8], ext: &str) -> Result<DocumentState, String> 
             }],
             align: if is_h { TextAlign::Center } else { TextAlign::Left },
             role: if is_h { BlockRole::Heading } else { BlockRole::Body },
-            first_line_mm: 0.0,
+            first_line_mm: 0.0, left_indent_mm: 0.0, pos_mm: None,
         }));
     }
     doc.ensure_text_cursor();
@@ -101,7 +101,7 @@ pub fn open_odt_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
                         }],
                         align: if is_h { TextAlign::Center } else { TextAlign::Left },
                         role: if is_h { BlockRole::Heading } else { BlockRole::Body },
-                        first_line_mm: 0.0,
+                        first_line_mm: 0.0, left_indent_mm: 0.0, pos_mm: None,
                     }));
                     in_p = false;
                 }
@@ -158,7 +158,7 @@ pub fn open_doc_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
                 }],
                 align: TextAlign::Left,
                 role: BlockRole::Body,
-                first_line_mm: 0.0,
+                first_line_mm: 0.0, left_indent_mm: 0.0, pos_mm: None,
             }));
         }
     }
@@ -345,7 +345,7 @@ pub fn open_rtf_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
             }],
             align: TextAlign::Left,
             role: BlockRole::Body,
-            first_line_mm: 0.0,
+            first_line_mm: 0.0, left_indent_mm: 0.0, pos_mm: None,
         }));
     }
     doc.ensure_text_cursor();
@@ -437,7 +437,7 @@ fn parse_markup_text(xml: &str, doc: &mut DocumentState, is_html: bool) {
                 }],
                 align: if in_h { TextAlign::Center } else { TextAlign::Left },
                 role: if in_h { BlockRole::Heading } else { BlockRole::Body },
-                first_line_mm: if in_h { 0.0 } else { 12.5 },
+                first_line_mm: if in_h { 0.0 } else { 12.5 }, left_indent_mm: 0.0, pos_mm: None,
             }));
         }
     };
@@ -559,7 +559,7 @@ fn push_mono_lines(doc: &mut DocumentState, pretty: &str) {
             }],
             align: TextAlign::Left,
             role: BlockRole::Body,
-            first_line_mm: 0.0,
+            first_line_mm: 0.0, left_indent_mm: 0.0, pos_mm: None,
         }));
     }
 }

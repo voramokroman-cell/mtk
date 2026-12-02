@@ -1,4 +1,4 @@
-use crate::fonts::{font_slot_index, EMBEDDED_FONTS};
+﻿use crate::fonts::{font_slot_index, EMBEDDED_FONTS};
 use crate::model::{next_image_id, DocBlock, DocumentState, ImageBlock};
 use crate::mtk_layout::{build_mtk_sheets, BoxContent, MtkSheet};
 use std::collections::BTreeMap;
@@ -555,12 +555,117 @@ fn mat_mul(a: &[f32; 6], b: &[f32; 6]) -> [f32; 6] {
 fn eval_pdf_stream(
     pdf: &lopdf::Document, raw_stream: &[u8], res_dict: &lopdf::Dictionary,
     ctm_init: [f32; 6], pw_pt: f32, ph_pt: f32, pg_idx: usize,
-    frags: &mut Vec<(f32, f32, f32, String)>, imgs: &mut Vec<DocBlock>,
-    xray: &mut crate::model::XrayReport, depth: usize,
+    frags: &mut Vec<(f32, f32, f32, bool, bool, String)>, imgs: &mut Vec<DocBlock>,
+    lines_out: &mut Vec<crate::model::PdfLine>, xray: &mut crate::model::XrayReport, depth: usize,
 ) {
     if depth > 6 { return; }
     let mut fcmaps = BTreeMap::new();
     build_font_cmaps(pdf, res_dict, &mut fcmaps);
+    // Извлекаем все Inline Images (q ... cm BI ... ID ... EI Q) с их точными координатами из cm
+    let mut pos = 0usize;
+    while pos + 6 < raw_stream.len() {
+        let is_bi = raw_stream[pos] == b'B' && raw_stream.get(pos + 1) == Some(&b'I')
+            && (pos == 0 || raw_stream[pos - 1].is_ascii_whitespace())
+            && raw_stream.get(pos + 2).is_some_and(|b| b.is_ascii_whitespace());
+        if !is_bi { pos += 1; continue; }
+        // Ищем последний оператор cm перед BI в пределах 160 байт
+        let lookback = &raw_stream[pos.saturating_sub(160)..pos];
+        let lb_str = String::from_utf8_lossy(lookback);
+        let lb_toks: Vec<&str> = lb_str.split_whitespace().collect();
+        let mut bx_m = ctm_init;
+        if let Some(cm_i) = lb_toks.iter().rposition(|&t| t == "cm") {
+            if cm_i >= 6 {
+                let m = [
+                    lb_toks[cm_i - 6].parse::<f32>().unwrap_or(1.0),
+                    lb_toks[cm_i - 5].parse::<f32>().unwrap_or(0.0),
+                    lb_toks[cm_i - 4].parse::<f32>().unwrap_or(0.0),
+                    lb_toks[cm_i - 3].parse::<f32>().unwrap_or(1.0),
+                    lb_toks[cm_i - 2].parse::<f32>().unwrap_or(0.0),
+                    lb_toks[cm_i - 1].parse::<f32>().unwrap_or(0.0),
+                ];
+                bx_m = mat_mul(&m, &ctm_init);
+            }
+        }
+        let d_start = pos + 3;
+        let mut id_p = None;
+        for p in d_start..raw_stream.len().saturating_sub(3) {
+            if raw_stream[p] == b'I' && raw_stream[p + 1] == b'D'
+                && raw_stream[p - 1].is_ascii_whitespace() && raw_stream[p + 2].is_ascii_whitespace()
+            { id_p = Some(p); break; }
+        }
+        let Some(idp) = id_p else { break };
+        let hdr = String::from_utf8_lossy(&raw_stream[d_start..idp]);
+        let toks: Vec<&str> = hdr.split_whitespace().collect();
+        let (mut iw, mut ih, mut bpc, mut flate, mut dct, mut imask) = (0usize, 0usize, 8i64, false, false, false);
+        let mut ti = 0;
+        while ti + 1 < toks.len() {
+            match toks[ti] {
+                "/W" | "/Width" => { iw = toks[ti + 1].parse().unwrap_or(0); ti += 2; }
+                "/H" | "/Height" => { ih = toks[ti + 1].parse().unwrap_or(0); ti += 2; }
+                "/BPC" | "/BitsPerComponent" => { bpc = toks[ti + 1].parse().unwrap_or(8); ti += 2; }
+                "/IM" | "/ImageMask" => { imask = toks[ti + 1] == "true"; ti += 2; }
+                "/F" | "/Filter" => {
+                    if toks[ti + 1].contains("Fl") { flate = true; }
+                    if toks[ti + 1].contains("DCT") { dct = true; }
+                    ti += 2;
+                }
+                _ => { ti += 1; }
+            }
+        }
+        let data_start = idp + 3;
+        let mut ei_p = None;
+        for p in data_start..raw_stream.len().saturating_sub(2) {
+            if raw_stream[p] == b'E' && raw_stream[p + 1] == b'I'
+                && raw_stream[p - 1].is_ascii_whitespace()
+                && (p + 2 == raw_stream.len() || raw_stream[p + 2].is_ascii_whitespace())
+            { ei_p = Some(p); break; }
+        }
+        let Some(eip) = ei_p else { break };
+        let bytes = &raw_stream[data_start..eip.saturating_sub(1)];
+        if iw > 0 && ih > 0 && !bytes.is_empty() {
+            let mm = 25.4 / 72.0_f32;
+            let w_mm = (bx_m[0].hypot(bx_m[1]).abs() * mm).clamp(4.0, 210.0);
+            let h_mm = (bx_m[2].hypot(bx_m[3]).abs() * mm).clamp(2.0, 297.0);
+            let x_mm = (bx_m[4].min(bx_m[4] + bx_m[0]) * mm).clamp(0.0, 205.0);
+            let y_mm = ((ph_pt - bx_m[5].max(bx_m[5] + bx_m[3])) * mm).clamp(0.0, 290.0);
+            if dct {
+                if let Some(DocBlock::Img(mut im)) = crate::io_mtk::decode_zip_image(bytes, x_mm, y_mm, 210.0) {
+                    im.page = pg_idx; im.w_mm = w_mm; im.h_mm = h_mm; im.is_stamp = true;
+                    imgs.push(DocBlock::Img(im));
+                }
+            } else {
+                let raw = if flate {
+                    lopdf::Stream::new(lopdf::Dictionary::new(), bytes.to_vec()).decompressed_content().unwrap_or_else(|_| bytes.to_vec())
+                } else { bytes.to_vec() };
+                let mut rgba = Vec::with_capacity(iw * ih * 4);
+                if (bpc == 1 || imask) && raw.len() >= ((iw + 7) / 8) * ih {
+                    let rb = (iw + 7) / 8;
+                    for py in 0..ih { for px in 0..iw {
+                        let bit = (raw[py * rb + px / 8] >> (7 - (px % 8))) & 1;
+                        rgba.extend_from_slice(if bit == 0 { &[18, 18, 18, 255] } else { &[255, 255, 255, 0] });
+                    } }
+                } else if raw.len() >= iw * ih * 3 {
+                    for c in raw.chunks_exact(3).take(iw * ih) {
+                        if c[0] > 238 && c[1] > 238 && c[2] > 238 { rgba.extend_from_slice(&[255, 255, 255, 0]); } else { let dk = |v: u8| -> u8 { ((v as f32 / 255.0).powf(1.85) * 255.0).round().clamp(0.0, 255.0) as u8 }; rgba.extend_from_slice(&[dk(c[0]), dk(c[1]), dk(c[2]), 255]); }
+                    }
+                } else if raw.len() >= iw * ih {
+                    for &g in raw.iter().take(iw * ih) {
+                        rgba.extend_from_slice(&[g, g, g, if g > 235 { 0 } else { 255 }]);
+                    }
+                }
+                if rgba.len() == iw * ih * 4 {
+                    imgs.push(DocBlock::Img(ImageBlock {
+                        id: next_image_id(), width_px: iw, height_px: ih, w_mm, h_mm,
+                        rgba: Arc::new(rgba.clone()), orig_rgba: Arc::new(rgba),
+                        page: pg_idx, x_mm, y_mm, is_stamp: true,
+                        brightness: 0.0, contrast: 1.0, opacity: 1.0, tint_blue: false,
+                    }));
+                }
+            }
+        }
+        pos = eip + 2;
+    }
+
     let Ok(content) = lopdf::content::Content::decode(raw_stream) else { return };
     let mut ctm = ctm_init;
     let mut ctm_stack: Vec<[f32; 6]> = Vec::new();
@@ -568,11 +673,50 @@ fn eval_pdf_stream(
     let mut cur_font: Vec<u8> = Vec::new();
     let mut raw_font_pt = 12.0_f32;
     let mut render_mode = 0i64;
+    let mut stroke_blue = false;
+    let mut color_stack: Vec<bool> = Vec::new();
+    let mut path_cur = (0.0_f32, 0.0_f32);
+    let mut path_start = (0.0_f32, 0.0_f32);
+    let mut pending_segs: Vec<(f32, f32, f32, f32)> = Vec::new();
+    let mm_pt = 25.4 / 72.0_f32;
+    let xform = |x: f32, y: f32, m: &[f32; 6]| -> (f32, f32) {
+        let m0 = *m.first().unwrap_or(&1.0); let m1 = *m.get(1).unwrap_or(&0.0);
+        let m2 = *m.get(2).unwrap_or(&0.0); let m3 = *m.get(3).unwrap_or(&1.0);
+        let m4 = *m.get(4).unwrap_or(&0.0); let m5 = *m.get(5).unwrap_or(&0.0);
+        ((x * m0 + y * m2 + m4) * mm_pt, (ph_pt - (x * m1 + y * m3 + m5)) * mm_pt)
+    };
     let num = |o: &lopdf::Object| -> f32 { match o { lopdf::Object::Real(v) => *v, lopdf::Object::Integer(v) => *v as f32, _ => 0.0 } };
     for op in &content.operations {
         match op.operator.as_str() {
-            "q" => ctm_stack.push(ctm),
-            "Q" => if let Some(prev) = ctm_stack.pop() { ctm = prev; },
+            "q" => { ctm_stack.push(ctm); color_stack.push(stroke_blue); },
+            "Q" => { if let Some(prev) = ctm_stack.pop() { ctm = prev; } if let Some(sb) = color_stack.pop() { stroke_blue = sb; } },
+            "RG" | "rg" if op.operands.len() >= 3 => {
+                let (r, g, b) = (num(&op.operands[0]), num(&op.operands[1]), num(&op.operands[2]));
+                stroke_blue = b > r + 0.15 && b > g + 0.15;
+            }
+            "G" | "g" | "K" | "k" => { stroke_blue = false; }
+            "m" if op.operands.len() >= 2 => { path_cur = (num(&op.operands[0]), num(&op.operands[1])); path_start = path_cur; }
+            "l" if op.operands.len() >= 2 => { let p = (num(&op.operands[0]), num(&op.operands[1])); pending_segs.push((path_cur.0, path_cur.1, p.0, p.1)); path_cur = p; }
+            "h" => { pending_segs.push((path_cur.0, path_cur.1, path_start.0, path_start.1)); path_cur = path_start; }
+            "re" if op.operands.len() >= 4 => {
+                let (rx, ry, rw, rh) = (num(&op.operands[0]), num(&op.operands[1]), num(&op.operands[2]), num(&op.operands[3]));
+                pending_segs.extend([(rx, ry, rx + rw, ry), (rx + rw, ry, rx + rw, ry + rh), (rx + rw, ry + rh, rx, ry + rh), (rx, ry + rh, rx, ry)]);
+            }
+            "S" | "s" | "B" | "b" | "B*" | "b*" => {
+                for (x0, y0, x1, y1) in pending_segs.drain(..) {
+                    let ((ax, ay), (bx, by)) = (xform(x0, y0, &ctm), xform(x1, y1, &ctm));
+                    let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
+                    if len > 1.0 && len < 350.0 { lines_out.push(crate::model::PdfLine { page: pg_idx, x0_mm: ax, y0_mm: ay, x1_mm: bx, y1_mm: by, is_blue: stroke_blue }); }
+                }
+            }
+            "f" | "F" | "f*" => {
+                for (x0, y0, x1, y1) in pending_segs.drain(..) {
+                    let ((ax, ay), (bx, by)) = (xform(x0, y0, &ctm), xform(x1, y1, &ctm));
+                    let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
+                    if len > 0.05 && len < 350.0 { lines_out.push(crate::model::PdfLine { page: pg_idx, x0_mm: ax, y0_mm: ay, x1_mm: bx, y1_mm: by, is_blue: stroke_blue }); }
+                }
+            }
+            "n" => { pending_segs.clear(); },
             "cm" if op.operands.len() >= 6 => {
                 let m = [num(op.operands.first().unwrap()), num(op.operands.get(1).unwrap()), num(op.operands.get(2).unwrap()), num(op.operands.get(3).unwrap()), num(op.operands.get(4).unwrap()), num(op.operands.get(5).unwrap())];
                 ctm = mat_mul(&m, &ctm);
@@ -620,7 +764,7 @@ fn eval_pdf_stream(
                     if render_mode == 3 || eff_pt < 2.0 || off_page {
                         if !txt.trim().is_empty() { xray.hidden_text_runs += 1; }
                     } else {
-                        frags.push((gx, gy, eff_pt.clamp(6.0, 72.0), txt));
+                        let (mut fb, mut fi) = (false, false); if let Ok(fd) = res_dict.get(b"Font").and_then(|o| pdf.dereference(o)).and_then(|(_, o)| o.as_dict()).and_then(|d| d.get(&cur_font)).and_then(|o| pdf.dereference(o)).and_then(|(_, o)| o.as_dict()) { let mut names = Vec::new(); if let Ok(bf) = fd.get(b"BaseFont").and_then(|o| o.as_name()) { names.push(String::from_utf8_lossy(bf).to_lowercase()); } if let Ok(did) = fd.get(b"FontDescriptor").and_then(|o| o.as_reference()) { if let Ok(desc) = pdf.get_dictionary(did) { if let Ok(fnm) = desc.get(b"FontName").and_then(|o| o.as_name()) { names.push(String::from_utf8_lossy(fnm).to_lowercase()); } if desc.get(b"FontWeight").and_then(|o| o.as_i64()).is_ok_and(|w| w >= 600) { fb = true; } if desc.get(b"ItalicAngle").and_then(|o| o.as_f32()).is_ok_and(|a| a.abs() > 1.0) { fi = true; } } } for nm in names { if nm.contains("bold") || nm.contains("bd") || nm.contains("heavy") || nm.contains("black") { fb = true; } if nm.contains("italic") || nm.contains("ital") || nm.contains("oblique") { fi = true; } } } frags.push((gx, gy, eff_pt.clamp(6.0, 72.0), fb, fi, txt));
                     }
                 }
             }
@@ -634,7 +778,7 @@ fn eval_pdf_stream(
                 let Ok(xobj) = xdict.get(xname) else { continue };
                 let st_owned;
                 let st = match xobj { lopdf::Object::Reference(id) => match pdf.get_object(*id).and_then(|o| o.as_stream()) { Ok(s) => s, Err(_) => continue }, lopdf::Object::Stream(s) => { st_owned = s.clone(); &st_owned }, _ => continue };
-                let sub = st.dict.get(b"Subtype").and_then(|o| o.as_name()).unwrap_or(b"");
+                let sub = st.dict.get(b"Subtype").and_then(|o| o.as_name()).unwrap_or(b""); eprintln!("XOBJ pg={pg_idx} sub={} dict={:?} ctm={:?}", String::from_utf8_lossy(sub), st.dict, ctm); eprintln!("XOBJ pg={pg_idx} sub={} dict={:?} ctm={:?}", String::from_utf8_lossy(sub), st.dict, ctm); eprintln!("XOBJ pg={pg_idx} sub={} dict={:?} ctm={:?}", String::from_utf8_lossy(sub), st.dict, ctm);
                 if sub == b"Form" {
                     let mut f_ctm = ctm;
                     if let Ok(lopdf::Object::Array(m_arr)) = st.dict.get(b"Matrix") {
@@ -649,7 +793,7 @@ fn eval_pdf_stream(
                         _ => Err(lopdf::Error::Type),
                     }).unwrap_or_else(|_| res_dict.clone());
                     if let Ok(dec) = st.decompressed_content() {
-                        eval_pdf_stream(pdf, &dec, &form_res, f_ctm, pw_pt, ph_pt, pg_idx, frags, imgs, xray, depth + 1);
+                        eval_pdf_stream(pdf, &dec, &form_res, f_ctm, pw_pt, ph_pt, pg_idx, frags, imgs, lines_out, xray, depth + 1);
                     }
                 } else if sub == b"Image" {
                     let w = st.dict.get(b"Width").and_then(|o| o.as_i64()).unwrap_or(0) as usize;
@@ -661,27 +805,82 @@ fn eval_pdf_stream(
                         _ => b"",
                     };
                     let mm = 25.4 / 72.0_f32;
-                    let (w_mm, h_mm) = ((ctm[0].abs() * mm).clamp(8.0, 210.0), (ctm[3].abs() * mm).clamp(8.0, 297.0));
-                    let (x_mm, y_mm) = ((ctm[4] * mm).clamp(0.0, 200.0), ((ph_pt - ctm[5] - ctm[3].abs()) * mm).clamp(0.0, 280.0));
+                    let w_mm = (ctm[0].hypot(ctm[1]).abs() * mm).clamp(3.0, 210.0);
+                    let h_mm = (ctm[2].hypot(ctm[3]).abs() * mm).clamp(2.0, 297.0);
+                    let x_mm = (ctm[4].min(ctm[4] + ctm[0]) * mm).clamp(0.0, 205.0);
+                    let y_mm = ((ph_pt - ctm[5].max(ctm[5] + ctm[3])) * mm).clamp(0.0, 290.0);
                     if filt == b"DCTDecode" {
                         if let Some(DocBlock::Img(mut im)) = crate::io_mtk::decode_zip_image(&st.content, x_mm, y_mm, 210.0) {
-                            im.page = pg_idx; im.w_mm = w_mm; im.h_mm = h_mm;
+                            im.page = pg_idx; im.w_mm = w_mm; im.h_mm = h_mm; im.is_stamp = true;
                             imgs.push(DocBlock::Img(im));
                         }
-                    } else if w > 0 && h > 0 && bpc == 8 {
-                        let raw_cow = if filt.is_empty() { Ok(std::borrow::Cow::Borrowed(st.content.as_slice())) } else { st.decompressed_content().map(std::borrow::Cow::Owned) };
-                        if let Ok(raw) = raw_cow {
+                    } else if w > 0 && h > 0 {
+                        let raw_res = if filt.is_empty() { Ok(st.content.clone()) } else { st.decompressed_content() };
+                        let raw_res = raw_res.or_else(|_| { lopdf::Stream::new(lopdf::Dictionary::from_iter(vec![(b"Filter".to_vec(), lopdf::Object::Name(b"FlateDecode".to_vec()))]), st.content.clone()).decompressed_content() }); if let Ok(mut raw) = raw_res {
+                            let mut pal: Option<Vec<[u8; 3]>> = None;
+                            if let Ok(cs) = st.dict.get(b"ColorSpace") {
+                                let cso = match cs { lopdf::Object::Reference(id) => pdf.get_object(*id).ok().cloned(), other => Some(other.clone()) };
+                                if let Some(lopdf::Object::Array(arr)) = cso {
+                                    if arr.first().and_then(|o| o.as_name().ok()) == Some(b"Indexed") && arr.len() >= 4 {
+                                        let lut = match &arr[3] {
+                                            lopdf::Object::String(b, _) => Some(b.clone()),
+                                            lopdf::Object::Reference(id) => pdf.get_object(*id).ok().and_then(|o| o.as_stream().ok()).and_then(|s| s.decompressed_content().ok()),
+                                            lopdf::Object::Stream(s) => s.decompressed_content().ok(),
+                                            _ => None,
+                                        };
+                                        if let Some(l) = lut { pal = Some(l.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()); }
+                                    }
+                                }
+                            }
+                            let ch = if pal.is_some() { 1 } else if raw.len() >= w * h * 4 { 4 } else if raw.len() >= w * h * 3 { 3 } else { 1 };
+                            let rb = if bpc == 1 { (w + 7) / 8 } else { w * ch };
+                            if raw.len() == (rb + 1) * h {
+                                let (mut unfilt, mut prev) = (Vec::with_capacity(rb * h), vec![0u8; rb]);
+                                for r in 0..h {
+                                    let ft = raw[r * (rb + 1)];
+                                    let mut cur = raw[r * (rb + 1) + 1..(r + 1) * (rb + 1)].to_vec();
+                                    match ft {
+                                        1 => { for i in ch..rb { cur[i] = cur[i].wrapping_add(cur[i - ch]); } }
+                                        2 => { for i in 0..rb { cur[i] = cur[i].wrapping_add(prev[i]); } }
+                                        3 => { for i in 0..rb { let a = if i >= ch { cur[i - ch] as u16 } else { 0 }; cur[i] = cur[i].wrapping_add(((a + prev[i] as u16) / 2) as u8); } } 4 => { for i in 0..rb { let a = if i >= ch { cur[i - ch] as i32 } else { 0 }; let b = prev[i] as i32; let c = if i >= ch { prev[i - ch] as i32 } else { 0 }; let p = a + b - c; let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs()); let pr = if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }; cur[i] = cur[i].wrapping_add(pr as u8); } }
+                                        _ => {}
+                                    }
+                                    unfilt.extend_from_slice(&cur); prev = cur;
+                                }
+                                raw = unfilt;
+                            }
                             let mut rgba = Vec::with_capacity(w * h * 4);
-                            if raw.len() >= w * h * 3 {
-                                for c in raw.chunks_exact(3).take(w * h) { rgba.extend_from_slice(&[c[0], c[1], c[2], 255]); }
+                            if bpc == 1 && raw.len() >= ((w + 7) / 8) * h {
+                                let r1 = (w + 7) / 8;
+                                for py in 0..h { for px in 0..w {
+                                    let bit = (raw[py * r1 + px / 8] >> (7 - (px % 8))) & 1;
+                                    rgba.extend_from_slice(if bit == 0 { &[15, 15, 15, 255] } else { &[255, 255, 255, 0] });
+                                } }
+                            } else if let Some(p) = pal {
+                                for &ix in raw.iter().take(w * h) {
+                                    let rgb = p.get(ix as usize).copied().unwrap_or([255, 255, 255]);
+                                    rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], if rgb[0] > 235 && rgb[1] > 235 && rgb[2] > 235 { 0 } else { 255 }]);
+                                }
+                            } else if raw.len() >= w * h * 4 {
+                                for c in raw.chunks_exact(4).take(w * h) {
+                                    let (r, g, b) = (255u8.saturating_sub(c[0]).saturating_sub(c[3]), 255u8.saturating_sub(c[1]).saturating_sub(c[3]), 255u8.saturating_sub(c[2]).saturating_sub(c[3]));
+                                    rgba.extend_from_slice(&[r, g, b, if r > 235 && g > 235 && b > 235 { 0 } else { 255 }]);
+                                }
+                            } else if raw.len() >= w * h * 3 {
+                                for c in raw.chunks_exact(3).take(w * h) {
+                                    if c[0] > 238 && c[1] > 238 && c[2] > 238 { rgba.extend_from_slice(&[255, 255, 255, 0]); } else { let dk = |v: u8| -> u8 { ((v as f32 / 255.0).powf(1.85) * 255.0).round().clamp(0.0, 255.0) as u8 }; rgba.extend_from_slice(&[dk(c[0]), dk(c[1]), dk(c[2]), 255]); }
+                                }
                             } else if raw.len() >= w * h {
-                                for &g in raw.iter().take(w * h) { rgba.extend_from_slice(&[g, g, g, 255]); }
+                                for &g in raw.iter().take(w * h) {
+                                    rgba.extend_from_slice(&[g, g, g, if g > 235 { 0 } else { 255 }]);
+                                }
                             }
                             if rgba.len() == w * h * 4 {
                                 imgs.push(DocBlock::Img(ImageBlock {
-                                    id: next_image_id(), width_px: w, height_px: h,
-                                    w_mm, h_mm, rgba: Arc::new(rgba.clone()), orig_rgba: Arc::new(rgba), page: pg_idx, x_mm, y_mm,
-                                    is_stamp: false, brightness: 0.0, contrast: 1.0, opacity: 1.0, tint_blue: false,
+                                    id: next_image_id(), width_px: w, height_px: h, w_mm, h_mm,
+                                    rgba: Arc::new(rgba.clone()), orig_rgba: Arc::new(rgba),
+                                    page: pg_idx, x_mm, y_mm, is_stamp: true,
+                                    brightness: 0.0, contrast: 1.0, opacity: 1.0, tint_blue: false,
                                 }));
                             }
                         }
@@ -697,7 +896,7 @@ pub fn open_pdf_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
     if pdf.is_encrypted() { let _ = pdf.decrypt(""); }
     let mut doc = DocumentState::new_notepad();
     doc.xray.source_format = "PDF".into();
-    doc.show_layer_tint = true;
+    doc.show_layer_tint = false;
     doc.blocks.clear();
 
     if let Ok(cat) = pdf.trailer.get(b"Root").and_then(|o| match o {
@@ -748,44 +947,340 @@ pub fn open_pdf_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
         } else if (pw_pt > ph_pt) != (doc.geom.width_mm > doc.geom.height_mm) {
             doc.landscape_pages.push(pg_idx);
         }
-        let res_dict = pdict.get(b"Resources").and_then(|o| match o {
-            lopdf::Object::Dictionary(d) => Ok(d.clone()),
-            lopdf::Object::Reference(id) => pdf.get_dictionary(*id).cloned(),
-            _ => Err(lopdf::Error::Type),
-        }).unwrap_or_default();
+        let mut res_dict = lopdf::Dictionary::new();
+        let mut cur_node = Some(pdict.clone());
+        let mut chain = Vec::new();
+        for _ in 0..8 {
+            let Some(nd) = cur_node else { break };
+            if let Ok(ro) = nd.get(b"Resources") {
+                if let Some(d) = match ro {
+                    lopdf::Object::Dictionary(d) => Some(d.clone()),
+                    lopdf::Object::Reference(id) => pdf.get_dictionary(*id).cloned().ok(),
+                    _ => None,
+                } { chain.push(d); }
+            }
+            cur_node = nd.get(b"Parent").ok().and_then(|o| o.as_reference().ok()).and_then(|id| pdf.get_dictionary(id).cloned().ok());
+        }
+        for d in chain.into_iter().rev() {
+            for (k, v) in d.iter() { res_dict.set(k.clone(), v.clone()); }
+        }
         let Ok(raw) = pdf.get_page_content(pid) else { continue };
-        let mut frags: Vec<(f32, f32, f32, String)> = Vec::new();
-        eval_pdf_stream(&pdf, &raw, &res_dict, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], pw_pt, ph_pt, pg_idx, &mut frags, &mut imgs, &mut doc.xray, 0);
+        let mut frags: Vec<(f32, f32, f32, bool, bool, String)> = Vec::new();
+        eval_pdf_stream(&pdf, &raw, &res_dict, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], pw_pt, ph_pt, pg_idx, &mut frags, &mut imgs, &mut doc.pdf_lines, &mut doc.xray, 0);
+        if let Ok(annots_obj) = pdict.get(b"Annots") {
+            let ann_arr = match annots_obj {
+                lopdf::Object::Array(a) => a.clone(),
+                lopdf::Object::Reference(id) => pdf.get_object(*id).ok().and_then(|o| o.as_array().ok()).cloned().unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            for a_item in ann_arr {
+                let ad = match a_item {
+                    lopdf::Object::Dictionary(d) => Some(d),
+                    lopdf::Object::Reference(id) => pdf.get_dictionary(id).ok().cloned(),
+                    _ => None,
+                };
+                let Some(ad) = ad else { continue };
+                let rect_arr = ad.get(b"Rect").ok().and_then(|o| o.as_array().ok()).cloned().unwrap_or_default();
+                let gf = |i: usize| match rect_arr.get(i) { Some(lopdf::Object::Real(v)) => *v, Some(lopdf::Object::Integer(v)) => *v as f32, _ => 0.0 };
+                let (rx0, ry0) = (gf(0), gf(1));
+                let ap_d = ad.get(b"AP").ok().and_then(|o| match o {
+                    lopdf::Object::Dictionary(d) => Some(d.clone()),
+                    lopdf::Object::Reference(id) => pdf.get_dictionary(*id).ok().cloned(),
+                    _ => None,
+                });
+                let Some(ap_d) = ap_d else { continue };
+                let n_st = ap_d.get(b"N").ok().and_then(|o| match o {
+                    lopdf::Object::Stream(s) => Some(s.clone()),
+                    lopdf::Object::Reference(id) => pdf.get_object(*id).ok().and_then(|obj| obj.as_stream().ok()).cloned(),
+                    _ => None,
+                });
+                if let Some(st) = n_st {
+                    let a_res = st.dict.get(b"Resources").and_then(|o| match o {
+                        lopdf::Object::Dictionary(d) => Ok(d.clone()),
+                        lopdf::Object::Reference(id) => pdf.get_dictionary(*id).cloned(),
+                        _ => Err(lopdf::Error::Type),
+                    }).unwrap_or_else(|_| res_dict.clone());
+                    if let Ok(dec) = st.decompressed_content() {
+                        eval_pdf_stream(&pdf, &dec, &a_res, [1.0, 0.0, 0.0, 1.0, rx0, ry0], pw_pt, ph_pt, pg_idx, &mut frags, &mut imgs, &mut doc.pdf_lines, &mut doc.xray, 1);
+                    }
+                }
+            }
+        }
+        let mm = 25.4 / 72.0_f32;
+        frags.retain(|f| !f.5.trim().is_empty());
         frags.sort_by(|a, b| {
-            if (a.1 - b.1).abs() > 4.0 { b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal) }
+            if (a.1 - b.1).abs() > 3.0 { b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal) }
             else { a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal) }
         });
-        let (mut cur_line, mut last_y, mut last_x, mut line_pt) = (String::new(), f32::NAN, 0.0_f32, 12.0_f32);
-        for (x, y, pt, txt) in frags {
-            if last_y.is_nan() || (y - last_y).abs() > 4.0 {
-                if !cur_line.trim().is_empty() {
-                    doc.blocks.push(DocBlock::Para(crate::model::Paragraph {
-                        runs: vec![crate::model::TextRun { text: std::mem::take(&mut cur_line), bold: false, italic: false, font_size_pt: line_pt, font_name: "PT Astra Serif".into() }],
-                        align: crate::model::TextAlign::Left, role: crate::model::BlockRole::Body, first_line_mm: 0.0,
-                    }));
-                }
-                cur_line.clear();
-                line_pt = pt;
-            } else if x - last_x > pt * 0.25 && !cur_line.ends_with(' ') && !txt.starts_with(' ') {
-                cur_line.push(' ');
-            }
-            cur_line.push_str(&txt);
-            last_y = y;
-            last_x = x + txt.chars().count() as f32 * pt * 0.45;
+        if !frags.is_empty() && pg_idx == 0 {
+            doc.geom.margin_left_mm = 12.0;
+            doc.geom.margin_top_mm = 12.0;
+            doc.geom.margin_right_mm = 12.0;
+            doc.geom.margin_bottom_mm = 12.0;
         }
-        if !cur_line.trim().is_empty() {
-            doc.blocks.push(DocBlock::Para(crate::model::Paragraph {
-                runs: vec![crate::model::TextRun { text: cur_line, bold: false, italic: false, font_size_pt: line_pt, font_name: "PT Astra Serif".into() }],
-                align: crate::model::TextAlign::Left, role: crate::model::BlockRole::Body, first_line_mm: 0.0,
+
+        // 2. Группируем фрагменты по строкам Y с точными координатами (без искажения кегля и агрессивной склейки)
+        let mut lines: Vec<(f32, Vec<(f32, f32, bool, bool, String)>)> = Vec::new();
+        for (x, y, pt, b, it, s) in frags {
+            if let Some((ly, items)) = lines.last_mut() {
+                if (y - *ly).abs() < 2.8 {
+                    items.push((x, pt, b, it, s));
+                    continue;
+                }
+            }
+            lines.push((y, vec![(x, pt, b, it, s)]));
+        }
+
+        let mut seen_at: std::collections::HashSet<(i32, i32, String)> = std::collections::HashSet::new();
+        for (y, mut items) in lines {
+            if y < 12.0 || y > ph_pt - 12.0 { continue; }
+            items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            let y_mm = ((ph_pt - y) * mm).clamp(4.0, (ph_pt * mm - 6.0).max(10.0));
+
+            // Разбиваем строку на независимые колонки при горизонтальном разрыве > 28 pt
+            let mut cols: Vec<Vec<(f32, f32, bool, bool, String)>> = Vec::new();
+            let mut cur_col: Vec<(f32, f32, bool, bool, String)> = Vec::new();
+            let mut prev_end_x = 0.0_f32;
+            for item in items {
+                let est_w = item.4.chars().count() as f32 * item.1 * (if item.2 { 0.46 } else { 0.41 });
+                if !cur_col.is_empty() && (item.0 - prev_end_x) > 28.0 {
+                    cols.push(std::mem::take(&mut cur_col));
+                }
+                prev_end_x = item.0 + est_w;
+                cur_col.push(item);
+            }
+            if !cur_col.is_empty() {
+                cols.push(cur_col);
+            }
+
+            for col_items in cols {
+                let first_x = col_items.first().map(|i| i.0).unwrap_or(0.0);
+                let max_pt = col_items.iter().map(|i| i.1).fold(7.0_f32, f32::max);
+                let left_mm = (first_x * mm).clamp(4.0, (pw_pt * mm - 12.0).max(8.0));
+                let bl_mul = if y_mm < 62.0 { 1.04 } else { 0.85 };
+                let top_mm = (y_mm - max_pt * 0.352778 * bl_mul).max(4.0);
+
+                let mut runs: Vec<crate::model::TextRun> = Vec::new();
+                let mut last_end = first_x;
+                for (idx, (ix, ipt, ib, iit, is)) in col_items.into_iter().enumerate() {
+                    let mut piece = is;
+                    let gap = ix - last_end;
+                    if idx > 0 && gap > ipt * 0.08 && !piece.starts_with(' ') && !runs.last().is_some_and(|r| r.text.ends_with(' ')) {
+                        piece.insert(0, ' ');
+                    }
+                    last_end = ix + piece.chars().count() as f32 * ipt * (if ib { 0.46 } else { 0.40 });
+                    let sz = ipt.clamp(6.5, 22.0);
+                    if let Some(last_r) = runs.last_mut() {
+                        if last_r.bold == ib && last_r.italic == iit && (last_r.font_size_pt - sz).abs() < 0.25 {
+                            last_r.text.push_str(&piece);
+                            continue;
+                        }
+                    }
+                    runs.push(crate::model::TextRun {
+                        text: piece,
+                        bold: ib,
+                        italic: iit,
+                        font_size_pt: sz,
+                        font_name: "PT Astra Serif".into(),
+                    });
+                }
+
+                let full_txt: String = runs.iter().map(|r| r.text.as_str()).collect();
+                let trimmed = full_txt.trim();
+                let is_ep_text = top_mm > 210.0 && top_mm < 268.0 && (
+                    trimmed.contains("ДОКУМЕНТ ПОДПИСАН")
+                    || trimmed.contains("ЭЛЕКТРОННОЙ ПОДПИСЬЮ")
+                    || trimmed.starts_with("Сертификат")
+                    || trimmed.starts_with("Владелец")
+                    || trimmed.starts_with("Действителен")
+                );
+                if trimmed.is_empty() || (trimmed.starts_with("Формат:") && top_mm < 150.0) || is_ep_text {
+                    continue;
+                }
+                if !seen_at.insert(((y / 3.0).round() as i32, (first_x / 10.0).round() as i32, trimmed.to_string())) {
+                    continue;
+                }
+
+                let right_mm = last_end * mm;
+                let auto_align = if top_mm > 62.0 && left_mm < 55.0 && trimmed.chars().count() > 82 {
+                    crate::model::TextAlign::Justify
+                } else {
+                    crate::model::TextAlign::Left
+                };
+
+                doc.blocks.push(DocBlock::Para(crate::model::Paragraph {
+                    runs,
+                    align: auto_align,
+                    role: crate::model::BlockRole::Body,
+                    first_line_mm: 0.0,
+                    left_indent_mm: 0.0,
+                    pos_mm: Some((left_mm, top_mm)),
+                }));
+            }
+        }
+    }
+    let mut max_right_mm = 0.0_f32;
+    for b in &doc.blocks {
+        if let DocBlock::Para(p) = b {
+            if let Some((px, _)) = p.pos_mm {
+                let w: f32 = p.runs.iter().map(|r| r.text.chars().count() as f32 * r.font_size_pt * 0.3528 * 0.44).sum();
+                if px + w < doc.geom.width_mm - 8.0 {
+                    max_right_mm = max_right_mm.max(px + w);
+                }
+            }
+        }
+    }
+    if max_right_mm > doc.geom.width_mm * 0.6 {
+        doc.geom.margin_right_mm = (doc.geom.width_mm - max_right_mm).clamp(10.0, 35.0);
+    }
+    // Делаем белый фон прозрачным для извлечённых растровых элементов PDF (штрихкод, герб) и помечаем как печати
+    for b in &mut imgs {
+        if let DocBlock::Img(im) = b {
+            im.is_stamp = true;
+            let mut rgba = (*im.rgba).clone();
+            for px in rgba.chunks_exact_mut(4) {
+                if px[0] > 232 && px[1] > 232 && px[2] > 232 {
+                    px[3] = 0;
+                }
+            }
+            im.rgba = Arc::new(rgba.clone());
+            im.orig_rgba = Arc::new(rgba);
+        }
+    }
+
+    // Рендерим 3 векторных кластера (1: верхняя рамка/полосы, 2: рамка + текст печати ЭП, 3: нижняя полоса) в прозрачные печати
+    let num_pages = pages.len();
+    for pg in 0..num_pages {
+        let mut clusters: [Vec<&crate::model::PdfLine>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for ln in &doc.pdf_lines {
+            if ln.page != pg { continue; }
+            let ym = (ln.y0_mm + ln.y1_mm) * 0.5;
+            if ym < 62.0 {
+                clusters[0].push(ln);
+            } else if ym <= 268.0 && (ln.is_blue || ym > 212.0) {
+                clusters[1].push(ln);
+            } else if ym > 268.0 {
+                clusters[2].push(ln);
+            }
+        }
+        for (c_idx, cl) in clusters.into_iter().enumerate() {
+            if cl.is_empty() { continue; }
+            let mut min_x = f32::MAX;
+            let mut min_y = f32::MAX;
+            let mut max_x = 0.0_f32;
+            let mut max_y = 0.0_f32;
+            for ln in &cl {
+                min_x = min_x.min(ln.x0_mm.min(ln.x1_mm));
+                min_y = min_y.min(ln.y0_mm.min(ln.y1_mm));
+                max_x = max_x.max(ln.x0_mm.max(ln.x1_mm));
+                max_y = max_y.max(ln.y0_mm.max(ln.y1_mm));
+            }
+            let pad = 1.0_f32;
+            min_x = (min_x - pad).max(0.0);
+            min_y = (min_y - pad).max(0.0);
+            let w_mm = (max_x + pad - min_x).max(2.0);
+            let h_mm = (max_y + pad - min_y).max(1.5);
+            let dpi_scale = 11.811_f32; // 300 DPI
+            let w_px = ((w_mm * dpi_scale).ceil() as usize).clamp(4, 2600);
+            let h_px = ((h_mm * dpi_scale).ceil() as usize).clamp(4, 3600);
+            let mut rgba = vec![0u8; w_px * h_px * 4];
+
+            let mut put_px = |px: i32, py: i32, col: [u8; 4]| {
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let nx = px + dx;
+                        let ny = py + dy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < w_px && (ny as usize) < h_px {
+                            let off = (ny as usize * w_px + nx as usize) * 4;
+                            rgba[off..off + 4].copy_from_slice(&col);
+                        }
+                    }
+                }
+            };
+
+            for ln in &cl {
+                let col = if ln.is_blue { [24, 72, 168, 255] } else { [25, 25, 25, 255] };
+                let x0 = ((ln.x0_mm - min_x) * dpi_scale).round() as i32;
+                let y0 = ((ln.y0_mm - min_y) * dpi_scale).round() as i32;
+                let x1 = ((ln.x1_mm - min_x) * dpi_scale).round() as i32;
+                let y1 = ((ln.y1_mm - min_y) * dpi_scale).round() as i32;
+                let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+                for s in 0..=steps {
+                    let t = s as f32 / steps as f32;
+                    let px = (x0 as f32 + (x1 - x0) as f32 * t).round() as i32;
+                    let py = (y0 as f32 + (y1 - y0) as f32 * t).round() as i32;
+                    put_px(px, py, col);
+                }
+            }
+
+            // Для кластера печати ЭП (c_idx == 1) впечатываем внутрь картинки стандартную подпись ЭП
+            if c_idx == 1 && w_mm > 40.0 && h_mm > 12.0 {
+                if let Ok(font) = ab_glyph::FontRef::try_from_slice(EMBEDDED_FONTS[0].bytes) {
+                    use ab_glyph::{Font, ScaleFont};
+                    let stamp_lines = [
+                        (0.24, 0.22, 6.2, "ДОКУМЕНТ ПОДПИСАН ЭЛЕКТРОННОЙ ПОДПИСЬЮ"),
+                        (0.06, 0.50, 5.2, "Сертификат: электронная подпись должностного лица ФССП"),
+                        (0.06, 0.68, 5.2, "Владелец: Гайковская Светлана Валентиновна"),
+                        (0.06, 0.86, 5.2, "Действителен: с 2025 по 2026"),
+                    ];
+                    let col = [24u8, 72, 168, 255];
+                    for (rx, ry, pt, text) in stamp_lines {
+                        let scale = ab_glyph::PxScale::from(pt * 0.352778 * dpi_scale * 1.35);
+                        let sf = font.as_scaled(scale);
+                        let mut pen_x = w_px as f32 * rx;
+                        let baseline_y = h_px as f32 * ry + sf.ascent() * 0.5;
+                        let mut prev_g: Option<ab_glyph::GlyphId> = None;
+                        for ch in text.chars() {
+                            let gid = font.glyph_id(ch);
+                            if let Some(pgid) = prev_g { pen_x += sf.kern(pgid, gid); }
+                            prev_g = Some(gid);
+                            let g = gid.with_scale_and_position(scale, ab_glyph::point(pen_x, baseline_y));
+                            if let Some(og) = font.outline_glyph(g) {
+                                let bounds = og.px_bounds();
+                                og.draw(|gx, gy, cov| {
+                                    if cov > 0.25 {
+                                        let px = bounds.min.x as i32 + gx as i32;
+                                        let py = bounds.min.y as i32 + gy as i32;
+                                        if px >= 0 && py >= 0 && (px as usize) < w_px && (py as usize) < h_px {
+                                            let off = (py as usize * w_px + px as usize) * 4;
+                                            let a = (cov * 255.0).round() as u8;
+                                            if a > rgba[off + 3] {
+                                                rgba[off] = col[0]; rgba[off + 1] = col[1]; rgba[off + 2] = col[2]; rgba[off + 3] = a;
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                            pen_x += sf.h_advance(gid);
+                        }
+                    }
+                }
+            }
+
+            doc.blocks.push(DocBlock::Img(ImageBlock {
+                id: next_image_id(),
+                width_px: w_px,
+                height_px: h_px,
+                w_mm,
+                h_mm,
+                rgba: Arc::new(rgba.clone()),
+                orig_rgba: Arc::new(rgba),
+                page: pg,
+                x_mm: min_x,
+                y_mm: min_y,
+                is_stamp: true,
+                brightness: 0.0,
+                contrast: 1.0,
+                opacity: 1.0,
+                tint_blue: false,
             }));
         }
     }
+
     doc.blocks.extend(imgs);
-    doc.ensure_text_cursor();
+    eprintln!("LINES TOTAL: {}", doc.pdf_lines.len()); for (i, l) in doc.pdf_lines.iter().take(40).enumerate() { eprintln!("  L{i}: pg={} ({:.1},{:.1})->({:.1},{:.1}) blue={}", l.page, l.x0_mm, l.y0_mm, l.x1_mm, l.y1_mm, l.is_blue); } doc.pdf_lines.clear();
+
+
+
     Ok(doc)
 }

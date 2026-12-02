@@ -1,4 +1,4 @@
-use crate::model::{
+﻿use crate::model::{
     next_image_id, BlockRole, DocBlock, DocumentState, ImageBlock, Paragraph, TextAlign, TextRun,
 };
 use std::sync::Arc;
@@ -161,7 +161,7 @@ fn split_paragraph_inner(doc: &mut DocumentState) {
         runs: right_runs,
         align: TextAlign::Left,
         role: BlockRole::Body,
-        first_line_mm: 0.0,
+        first_line_mm: 0.0, left_indent_mm: 0.0, pos_mm: None,
     };
     norm_runs(&mut np);
     doc.blocks.insert(idx + 1, DocBlock::Para(np));
@@ -424,6 +424,18 @@ pub fn set_role_for_selection(doc: &mut DocumentState, role: BlockRole, align: T
             p.align = align;
             for r in &mut p.runs { r.bold = role == BlockRole::Heading; }
             norm_runs(p);
+        }
+    }
+}
+
+pub fn set_align_for_selection(doc: &mut DocumentState, align: TextAlign) {
+    doc.push_undo();
+    let (b0, b1) = selection_bounds(doc)
+        .map(|((a, _), (b, _))| (a, b))
+        .unwrap_or((doc.cursor_block, doc.cursor_block));
+    for idx in b0..=b1 {
+        if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(idx) {
+            p.align = align;
         }
     }
 }

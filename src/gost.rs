@@ -120,7 +120,7 @@ pub fn apply_gost(doc: &mut DocumentState, kind: GostKind) {
 
 pub fn draw_gost_window(ctx: &egui::Context, doc: &mut DocumentState, st: &mut GostState) {
     if !st.open { return; }
-    egui::Window::new("Стандарты оформления (ГОСТ / ISO / APA / MLA)")
+    egui::Window::new("Layout Standards (ISO / DIN / APA / MLA / GOST)")
         .open(&mut st.open)
         .resizable(false)
         .show(ctx, |ui| {
@@ -136,7 +136,7 @@ pub fn draw_gost_window(ctx: &egui::Context, doc: &mut DocumentState, st: &mut G
                 });
             }
             ui.add_space(8.0);
-            if ui.button(egui::RichText::new("Привести весь документ к стандарту").strong()).clicked() {
+            if ui.button(egui::RichText::new("Apply standard to entire document").strong()).clicked() {
                 apply_gost(doc, st.kind);
             }
         });

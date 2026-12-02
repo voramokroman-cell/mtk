@@ -147,7 +147,7 @@ pub fn open_mtk_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
                 let role = if p.get(2) == Some(&"H") { BlockRole::Heading } else { BlockRole::Body };
                 let first_line_mm = p.get(3).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0).clamp(0.0, 50.0);
                 let runs = parse_runs_str(p.get(4).unwrap_or(&""));
-                doc.blocks.push(DocBlock::Para(Paragraph { runs, align, role, first_line_mm }));
+                doc.blocks.push(DocBlock::Para(Paragraph { runs, align, role, first_line_mm, left_indent_mm: 0.0, pos_mm: None }));
             }
             continue;
         }
@@ -162,7 +162,7 @@ pub fn open_mtk_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
             };
             let role = if p.get(2) == Some(&"H") { BlockRole::Heading } else { BlockRole::Body };
             let runs = parse_runs_str(p.get(3).unwrap_or(&""));
-            doc.blocks.push(DocBlock::Para(Paragraph { runs, align, role, first_line_mm: 0.0 }));
+            doc.blocks.push(DocBlock::Para(Paragraph { runs, align, role, first_line_mm: 0.0 , left_indent_mm: 0.0, pos_mm: None }));
         } else if p.first() == Some(&"T") {
             let borders = p.get(1) == Some(&"1");
             let col_widths_mm = p.get(2).unwrap_or(&"").split(',').filter_map(|s| s.parse().ok()).collect();

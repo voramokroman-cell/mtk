@@ -1,4 +1,4 @@
-﻿#![windows_subsystem = "windows"]
+#![windows_subsystem = "windows"]
 mod artist;
 mod clipboard;
 mod docx_io;
@@ -20,7 +20,7 @@ mod xray;
 fn main() -> eframe::Result<()> {
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("MTK (Молоток)")
+            .with_title("Mtk — Document & Redaction Suite")
             .with_inner_size([1180.0, 820.0]),
         ..Default::default()
     };

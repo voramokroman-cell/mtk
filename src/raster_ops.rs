@@ -434,6 +434,33 @@ pub fn burn_redactions_permanent(
             }
         }
     }
+    for ul in &mut doc.pdf_underlays {
+        for &(rpg, rx, ry, rw, rh) in &doc.redactions {
+            if rpg == ul.page {
+                let mut buf = (*ul.rgba).clone();
+                let x0 = ((rx - ul.x_mm) / ul.w_mm * ul.width_px as f32).floor().max(0.0) as usize;
+                let y0 = ((ry - ul.y_mm) / ul.h_mm * ul.height_px as f32).floor().max(0.0) as usize;
+                let x1 = ((rx + rw - ul.x_mm) / ul.w_mm * ul.width_px as f32).ceil().min(ul.width_px as f32) as usize;
+                let y1 = ((ry + rh - ul.y_mm) / ul.h_mm * ul.height_px as f32).ceil().min(ul.height_px as f32) as usize;
+                for py in y0..y1 {
+                    for px in x0..x1 {
+                        let idx = (py * ul.width_px + px) * 4;
+                        if idx + 3 < buf.len() { buf[idx] = 0; buf[idx+1] = 0; buf[idx+2] = 0; buf[idx+3] = 255; }
+                    }
+                }
+                ul.rgba = std::sync::Arc::new(buf.clone());
+                ul.orig_rgba = std::sync::Arc::new(buf);
+                ul.id = next_image_id();
+            }
+        }
+    }
+    for (_, bx) in &mut doc.fixed_pdf_boxes {
+        if let BoxContent::Text { block_idx, ref mut text, .. } = bx.content {
+            if let Some(crate::model::DocBlock::Para(p)) = doc.blocks.get(block_idx) {
+                *text = p.runs.iter().map(|r| r.text.as_str()).collect();
+            }
+        }
+    }
     doc.redactions.clear();
     if clear_history {
         doc.undo_stack.clear();
