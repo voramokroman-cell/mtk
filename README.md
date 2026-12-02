@@ -1,7 +1,8 @@
 ﻿# 🔨 Молоток (Molotok)
 
 # Mtk
-
+<img width="1181" height="852" alt="hubeng" src="https://github.com/user-attachments/assets/a3a32952-8d79-4628-a90b-018ad731adb2" />
+<img width="1918" height="1023" alt="redacteng" src="https://github.com/user-attachments/assets/352cf1d9-bc8e-4b6d-a3c1-3a52064ae589" />
 **A lightweight, 100% offline desktop document suite and permanent redaction toolkit written in pure Rust.**
 
 One single executable (~**6.1 MB**) — no installation, no cloud uploads, no telemetry, and zero external DLLs/dependencies.
