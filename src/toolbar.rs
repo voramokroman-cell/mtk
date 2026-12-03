@@ -1,45 +1,79 @@
-﻿use crate::clipboard::{copy_selection, has_selection, paste_clipboard, set_role_for_selection, style_selection};
-use crate::gost::GostKind;
+﻿use crate::clipboard::{
+    copy_selection, paste_clipboard, set_align_for_selection, set_role_for_selection,
+    style_selection, style_selection_ex,
+};
+use crate::fonts::available_font_families;
 use crate::home_hub::HubAction;
-use crate::model::{BlockRole, DocBlock, DocumentState, TextAlign};
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use crate::i18n::Lang;
+use crate::model::{BlockRole, DocBlock, DocumentState, TableBlock, TextAlign};
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
-pub enum ToolCmd {
-    None,
-    GoHome,
+#[derive(Clone, Copy)]
+enum Glyph {
     Open,
-    SaveAs,
-    QuickPrint,
-    ExportPdf,
-    AddImage,
-    InsertTable,
-    MergePdf,
-    ToggleXray,
-    ToggleGost,
-    SwitchTab(usize),
-    CloseTab(usize),
-    NewDoc,
-    CloseDoc,
-    StripStampBg,
-    RotateSelectedImg,
-    ExportScanPdf,
-    ImposeA5ToA4,
-    ClearRedactions,
-    BurnRedactionsKeep,
-    BurnRedactionsCut,
+    Save,
+    Clear,
+    Copy,
+    Paste,
+    Undo,
+    Bold,
+    Italic,
+    ResetColor,
+    AlignL,
+    AlignC,
+    AlignR,
+    AlignJ,
+    Heading,
+    Body,
+    Img,
+    Table,
+    Xray,
+    Gost,
+    Search,
+    Print,
+    Redact,
+    Burn,
+    Wand,
+    Merge,
+    Impose,
+    Rotate,
+    ScanPdf,
+    VecPdf,
+}
+#[derive(Default)]
+pub struct ToolbarActions {
+    pub open_clicked: bool,
+    pub save_clicked: bool,
+    pub clear_clicked: bool,
+    pub img_clicked: bool,
+    pub stamp_clicked: bool,
+    pub wand_clicked: bool,
+    pub rotate_clicked: bool,
+    pub burn_keep: bool,
+    pub burn_cut: bool,
+    pub clear_redactions: bool,
+    pub scan_pdf_clicked: bool,
+    pub merge_clicked: bool,
+    pub impose_clicked: bool,
+    pub print_clicked: bool,
+    pub layout_dirty: bool,
+    pub toggle_lang: bool,
 }
 
 pub struct ToolbarState {
     pub font_name: String,
     pub font_pt: f32,
-    pub find_open: bool,
-    pub replace_txt: String,
-    pub find_cursor: usize,
-    pub table_open: bool,
+    pub text_rgb: [u8; 3],
+    pub show_find: bool,
+    pub find_text: String,
+    pub repl_text: String,
+    pub show_tbl_pop: bool,
     pub tbl_rows: usize,
     pub tbl_cols: usize,
     pub tbl_borders: bool,
-    pub redact_mode: bool,
+    pub xray_open: bool,
+    pub gost_open: bool,
+    pub gost_preset_idx: usize,
     pub burn_confirm_open: bool,
 }
 
@@ -48,490 +82,417 @@ impl Default for ToolbarState {
         Self {
             font_name: "PT Astra Serif".into(),
             font_pt: 14.0,
-            find_open: false,
-            replace_txt: String::new(),
-            find_cursor: 0,
-            table_open: false,
+            text_rgb: [18, 20, 26],
+            show_find: false,
+            find_text: String::new(),
+            repl_text: String::new(),
+            show_tbl_pop: false,
             tbl_rows: 3,
             tbl_cols: 3,
             tbl_borders: true,
-            redact_mode: false,
+            xray_open: false,
+            gost_open: false,
+            gost_preset_idx: 0,
             burn_confirm_open: false,
         }
     }
 }
-#[derive(Clone, Copy)]
-enum LayerTone {
-    Neutral,
-    TextBlue,
-    MediaRed,
-}
-
-#[derive(Clone, Copy)]
-enum VecIcon {
-    Open,
-    Save,
-    Clear,
-    PageOri,
-    Copy,
-    Paste,
-    Undo,
-    AlignL,
-    AlignC,
-    AlignR,
-    AlignJ,
-    Heading,
-    BodyText,
-    Image,
-    Table,
-    Search,
-    Print,
-    Pdf,
-    Wand,
-    Rotate,
-    Redact,
-    Burn,
-    Scan,
-    Merge,
-    Impose,
-}
-
-fn vec_icon_btn(ui: &mut egui::Ui, icon: VecIcon, tone: LayerTone, active: bool, enabled: bool, tip: &str) -> bool {
-    let sz = Vec2::new(28.0, 26.0);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(sz, sense);
-    let hov = enabled && resp.hovered();
-    let accent = match tone {
-        LayerTone::Neutral => Color32::from_rgb(20, 25, 35),
-        LayerTone::TextBlue => Color32::from_rgb(37, 99, 235),
-        LayerTone::MediaRed => Color32::from_rgb(220, 38, 38),
-    };
-    let fg = if !enabled {
-        Color32::from_rgb(175, 180, 190)
-    } else if active || hov {
-        accent
+fn icon_btn(ui: &mut egui::Ui, g: Glyph, active: bool, tip: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), egui::Sense::click());
+    let bg = if active {
+        Color32::from_rgb(219, 234, 254)
+    } else if resp.hovered() {
+        Color32::from_rgb(226, 232, 240)
     } else {
-        Color32::from_rgb(72, 79, 92)
+        Color32::TRANSPARENT
     };
+    let fg = if active {
+        Color32::from_rgb(29, 78, 216)
+    } else {
+        Color32::from_rgb(51, 65, 85)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
     let p = ui.painter();
-    if active {
-        p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 26));
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0_f32, accent), egui::StrokeKind::Inside);
-    } else if hov {
-        p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 16));
-    }
     let c = rect.center();
-    let st = Stroke::new(1.45_f32, fg);
-    let thin = Stroke::new(1.1_f32, fg);
-    paint_vec_glyph(p, c, icon, st, thin, fg);
-    let resp = resp.on_hover_text(tip);
-    enabled && resp.clicked()
-}
-fn paint_vec_glyph(p: &egui::Painter, c: Pos2, icon: VecIcon, st: Stroke, thin: Stroke, fg: Color32) {
-    match icon {
-        VecIcon::Open => {
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 1.5), Vec2::new(13.0, 9.0)), 1.5, st, egui::StrokeKind::Inside);
-            p.line_segment([c + Vec2::new(-6.5, -3.0), c + Vec2::new(-2.0, -3.0)], st);
-            p.line_segment([c + Vec2::new(-2.0, -3.0), c + Vec2::new(0.0, -5.0)], st);
-            p.line_segment([c + Vec2::new(0.0, -5.0), c + Vec2::new(6.0, -5.0)], st);
+    let s = Stroke::new(1.5_f32, fg);
+    match g {
+        Glyph::Open => {
+            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 1.5), Vec2::new(13.0, 9.0)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            p.line_segment([Pos2::new(c.x - 6.0, c.y - 3.0), Pos2::new(c.x - 2.0, c.y - 5.0)], s);
         }
-        VecIcon::Save => {
-            p.rect_stroke(Rect::from_center_size(c, Vec2::new(12.0, 12.0)), 1.5, st, egui::StrokeKind::Inside);
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, -3.2), Vec2::new(6.5, 4.0)), 0.5, thin, egui::StrokeKind::Inside);
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 3.0), Vec2::new(7.5, 4.5)), 0.5, thin, egui::StrokeKind::Inside);
+        Glyph::Save => {
+            p.rect_stroke(Rect::from_center_size(c, Vec2::splat(12.0)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            p.rect_filled(Rect::from_center_size(c - Vec2::new(0.0, 3.0), Vec2::new(6.0, 4.0)), CornerRadius::ZERO, fg);
         }
-        VecIcon::Clear => {
-            p.line_segment([c + Vec2::new(-5.5, -4.0), c + Vec2::new(5.5, -4.0)], st);
-            p.line_segment([c + Vec2::new(-2.0, -6.0), c + Vec2::new(2.0, -6.0)], st);
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 1.5), Vec2::new(9.0, 10.0)), 1.0, st, egui::StrokeKind::Inside);
+        Glyph::Clear => {
+            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 1.5), Vec2::new(9.0, 10.0)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            p.line_segment([Pos2::new(c.x - 6.0, c.y - 4.0), Pos2::new(c.x + 6.0, c.y - 4.0)], s);
         }
-        VecIcon::PageOri => {
-            p.rect_stroke(Rect::from_center_size(c, Vec2::new(10.0, 13.0)), 1.0, st, egui::StrokeKind::Inside);
-            p.line_segment([c + Vec2::new(-2.5, 0.0), c + Vec2::new(2.5, 0.0)], thin);
-            p.line_segment([c + Vec2::new(0.0, -2.5), c + Vec2::new(0.0, 2.5)], thin);
+        Glyph::Copy => {
+            p.rect_stroke(Rect::from_center_size(c + Vec2::new(-1.5, -1.5), Vec2::new(8.0, 9.0)), CornerRadius::ZERO, s, egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_center_size(c + Vec2::new(2.0, 2.0), Vec2::new(8.0, 9.0)), CornerRadius::ZERO, s, egui::StrokeKind::Middle);
         }
-        VecIcon::Copy => {
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(-1.5, -1.5), Vec2::new(8.5, 9.5)), 1.0, thin, egui::StrokeKind::Inside);
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(2.0, 2.0), Vec2::new(8.5, 9.5)), 1.0, st, egui::StrokeKind::Inside);
+        Glyph::Paste => {
+            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 1.0), Vec2::new(10.0, 11.0)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            p.rect_filled(Rect::from_center_size(c - Vec2::new(0.0, 5.0), Vec2::new(5.0, 2.5)), CornerRadius::ZERO, fg);
         }
-        VecIcon::Paste => {
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 1.0), Vec2::new(10.0, 11.5)), 1.2, st, egui::StrokeKind::Inside);
-            p.rect_filled(Rect::from_center_size(c + Vec2::new(0.0, -5.0), Vec2::new(5.0, 2.5)), 1.0, fg);
+        Glyph::Undo => {
+            p.line_segment([Pos2::new(c.x - 5.0, c.y), Pos2::new(c.x + 4.0, c.y)], s);
+            p.line_segment([Pos2::new(c.x - 5.0, c.y), Pos2::new(c.x - 1.5, c.y - 3.5)], s);
+            p.line_segment([Pos2::new(c.x - 5.0, c.y), Pos2::new(c.x - 1.5, c.y + 3.5)], s);
         }
-        VecIcon::Undo => {
-            p.line_segment([c + Vec2::new(-5.0, -1.0), c + Vec2::new(3.0, -1.0)], st);
-            p.line_segment([c + Vec2::new(3.0, -1.0), c + Vec2::new(5.0, 1.5)], st);
-            p.line_segment([c + Vec2::new(5.0, 1.5), c + Vec2::new(2.5, 4.5)], st);
-            p.line_segment([c + Vec2::new(-5.0, -1.0), c + Vec2::new(-2.0, -4.0)], st);
-            p.line_segment([c + Vec2::new(-5.0, -1.0), c + Vec2::new(-2.0, 2.0)], st);
-        }
-        VecIcon::AlignL | VecIcon::AlignC | VecIcon::AlignR | VecIcon::AlignJ => {
-            for (i, dy) in [-4.5_f32, -1.5, 1.5, 4.5].iter().enumerate() {
-                let (x0, x1) = match icon {
-                    VecIcon::AlignL => (-6.0, if i % 2 == 0 { 6.0 } else { 2.5 }),
-                    VecIcon::AlignC => (if i % 2 == 0 { -6.0 } else { -3.5 }, if i % 2 == 0 { 6.0 } else { 3.5 }),
-                    VecIcon::AlignR => (if i % 2 == 0 { -6.0 } else { -2.5 }, 6.0),
-                    _ => (-6.0, 6.0),
+        Glyph::Bold => { p.text(c, egui::Align2::CENTER_CENTER, "B", egui::FontId::proportional(14.0), fg); }
+        Glyph::Italic => { p.text(c, egui::Align2::CENTER_CENTER, "I", egui::FontId::proportional(14.0), fg); }
+        Glyph::ResetColor => { p.text(c, egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(13.0), Color32::from_rgb(20, 20, 24)); }
+        Glyph::AlignL | Glyph::AlignC | Glyph::AlignR | Glyph::AlignJ => {
+            for (i, dy) in [-4.0, -1.3, 1.4, 4.1].iter().enumerate() {
+                let w = if matches!(g, Glyph::AlignJ) || i % 2 == 0 { 12.0 } else { 8.0 };
+                let x0 = match g {
+                    Glyph::AlignC => c.x - w * 0.5,
+                    Glyph::AlignR => c.x + 6.0 - w,
+                    _ => c.x - 6.0,
                 };
-                p.line_segment([c + Vec2::new(x0, *dy), c + Vec2::new(x1, *dy)], st);
+                p.line_segment([Pos2::new(x0, c.y + dy), Pos2::new(x0 + w, c.y + dy)], s);
             }
         }
-        VecIcon::Heading => {
-            p.line_segment([c + Vec2::new(-4.5, -5.0), c + Vec2::new(-4.5, 5.0)], st);
-            p.line_segment([c + Vec2::new(1.5, -5.0), c + Vec2::new(1.5, 5.0)], st);
-            p.line_segment([c + Vec2::new(-4.5, 0.0), c + Vec2::new(1.5, 0.0)], st);
-            p.text(c + Vec2::new(4.5, 2.5), egui::Align2::CENTER_CENTER, "1", egui::FontId::proportional(9.5), fg);
+        Glyph::Heading => { p.text(c, egui::Align2::CENTER_CENTER, "H1", egui::FontId::proportional(11.5), fg); }
+        Glyph::Body => { p.text(c, egui::Align2::CENTER_CENTER, "T", egui::FontId::proportional(13.0), fg); }
+        Glyph::Img => {
+            p.rect_stroke(Rect::from_center_size(c, Vec2::new(13.0, 10.0)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            p.circle_filled(c + Vec2::new(-3.0, -2.0), 1.5, fg);
         }
-        VecIcon::BodyText => {
-            p.line_segment([c + Vec2::new(-5.0, -4.5), c + Vec2::new(5.0, -4.5)], st);
-            p.line_segment([c + Vec2::new(0.0, -4.5), c + Vec2::new(0.0, 5.0)], st);
+        Glyph::Table => {
+            let r = Rect::from_center_size(c, Vec2::new(12.0, 10.0));
+            p.rect_stroke(r, CornerRadius::ZERO, s, egui::StrokeKind::Middle);
+            p.line_segment([Pos2::new(c.x, r.min.y), Pos2::new(c.x, r.max.y)], s);
+            p.line_segment([Pos2::new(r.min.x, c.y), Pos2::new(r.max.x, c.y)], s);
         }
-        VecIcon::Image => {
-            p.rect_stroke(Rect::from_center_size(c, Vec2::new(13.0, 10.5)), 1.5, st, egui::StrokeKind::Inside);
-            p.circle_filled(c + Vec2::new(-3.0, -2.0), 1.4, fg);
-            p.line_segment([c + Vec2::new(-5.0, 3.5), c + Vec2::new(-1.0, 0.0)], thin);
-            p.line_segment([c + Vec2::new(-1.0, 0.0), c + Vec2::new(1.5, 2.0)], thin);
-            p.line_segment([c + Vec2::new(1.5, 2.0), c + Vec2::new(4.5, -1.0)], thin);
+        Glyph::Xray => {
+            p.circle_stroke(c, 5.5, Stroke::new(1.5_f32, Color32::from_rgb(220, 38, 38)));
+            p.line_segment([Pos2::new(c.x, c.y - 2.5), Pos2::new(c.x, c.y + 2.5)], Stroke::new(1.5_f32, Color32::from_rgb(220, 38, 38)));
         }
-        VecIcon::Table => {
-            p.rect_stroke(Rect::from_center_size(c, Vec2::new(12.5, 10.5)), 1.0, st, egui::StrokeKind::Inside);
-            p.line_segment([c + Vec2::new(-6.0, -1.5), c + Vec2::new(6.0, -1.5)], thin);
-            p.line_segment([c + Vec2::new(-6.0, 2.0), c + Vec2::new(6.0, 2.0)], thin);
-            p.line_segment([c + Vec2::new(-2.0, -5.0), c + Vec2::new(-2.0, 5.0)], thin);
-            p.line_segment([c + Vec2::new(2.0, -5.0), c + Vec2::new(2.0, 5.0)], thin);
+        Glyph::Gost => { p.text(c, egui::Align2::CENTER_CENTER, "STD", egui::FontId::proportional(9.5), fg); }
+        Glyph::Search => {
+            p.circle_stroke(c - Vec2::new(1.5, 1.5), 4.0, s);
+            p.line_segment([Pos2::new(c.x + 1.5, c.y + 1.5), Pos2::new(c.x + 5.5, c.y + 5.5)], s);
         }
-        VecIcon::Search => {
-            p.circle_stroke(c + Vec2::new(-1.5, -1.5), 4.5, st);
-            p.line_segment([c + Vec2::new(2.0, 2.0), c + Vec2::new(5.5, 5.5)], st);
+        Glyph::Print => {
+            p.rect_stroke(Rect::from_center_size(c, Vec2::new(12.0, 7.0)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            p.rect_filled(Rect::from_center_size(c - Vec2::new(0.0, 4.5), Vec2::new(8.0, 3.0)), CornerRadius::ZERO, fg);
         }
-        VecIcon::Print => {
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 0.5), Vec2::new(13.0, 6.5)), 1.0, st, egui::StrokeKind::Inside);
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, -4.0), Vec2::new(8.0, 3.5)), 0.5, thin, egui::StrokeKind::Inside);
-            p.rect_filled(Rect::from_center_size(c + Vec2::new(0.0, 3.5), Vec2::new(7.5, 3.5)), 0.5, fg);
+        Glyph::Redact => { p.rect_filled(Rect::from_center_size(c, Vec2::new(13.0, 8.0)), CornerRadius::same(1), Color32::from_rgb(15, 15, 18)); }
+        Glyph::Burn => {
+            p.circle_filled(c + Vec2::new(0.0, 1.5), 4.5, Color32::from_rgb(220, 38, 38));
+            p.line_segment([Pos2::new(c.x, c.y - 5.5), Pos2::new(c.x, c.y + 2.0)], Stroke::new(2.0_f32, Color32::from_rgb(249, 115, 22)));
         }
-        VecIcon::Pdf => {
-            p.rect_stroke(Rect::from_center_size(c, Vec2::new(11.0, 13.5)), 1.5, st, egui::StrokeKind::Inside);
-            p.text(c + Vec2::new(0.0, 1.0), egui::Align2::CENTER_CENTER, "PDF", egui::FontId::proportional(7.5), fg);
+        Glyph::Wand => {
+            p.line_segment([Pos2::new(c.x - 5.0, c.y + 5.0), Pos2::new(c.x + 3.0, c.y - 3.0)], s);
+            p.circle_filled(c + Vec2::new(4.0, -4.0), 1.8, Color32::from_rgb(37, 99, 235));
         }
-        VecIcon::Wand => {
-            p.line_segment([c + Vec2::new(-5.0, 5.0), c + Vec2::new(3.5, -3.5)], st);
-            p.circle_filled(c + Vec2::new(4.5, -4.5), 1.5, fg);
-            p.circle_filled(c + Vec2::new(0.0, -5.5), 1.0, fg);
-            p.circle_filled(c + Vec2::new(5.5, 0.0), 1.0, fg);
+        Glyph::Merge => {
+            p.rect_stroke(Rect::from_center_size(c - Vec2::new(2.5, 1.5), Vec2::new(7.0, 9.0)), CornerRadius::ZERO, s, egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_center_size(c + Vec2::new(2.5, 1.5), Vec2::new(7.0, 9.0)), CornerRadius::ZERO, s, egui::StrokeKind::Middle);
         }
-        VecIcon::Rotate => {
-            p.circle_stroke(c, 5.0, st);
-            p.line_segment([c + Vec2::new(3.5, -3.5), c + Vec2::new(6.0, -1.0)], st);
-            p.line_segment([c + Vec2::new(3.5, -3.5), c + Vec2::new(1.0, -1.0)], st);
+        Glyph::Impose => {
+            let r = Rect::from_center_size(c, Vec2::new(13.0, 9.0));
+            p.rect_stroke(r, CornerRadius::ZERO, s, egui::StrokeKind::Middle);
+            p.line_segment([Pos2::new(c.x, r.min.y), Pos2::new(c.x, r.max.y)], s);
         }
-        VecIcon::Redact => {
-            p.rect_filled(Rect::from_center_size(c, Vec2::new(12.5, 7.0)), 1.0, fg);
+        Glyph::Rotate => {
+            p.circle_stroke(c, 4.5, s);
+            p.line_segment([Pos2::new(c.x + 2.5, c.y - 5.0), Pos2::new(c.x + 5.0, c.y - 2.0)], s);
         }
-        VecIcon::Burn => {
-            p.circle_stroke(c + Vec2::new(0.0, 1.5), 4.5, st);
-            p.line_segment([c + Vec2::new(-2.0, -1.0), c + Vec2::new(0.0, -5.5)], st);
-            p.line_segment([c + Vec2::new(0.0, -5.5), c + Vec2::new(2.5, -1.0)], st);
+        Glyph::ScanPdf => { p.text(c, egui::Align2::CENTER_CENTER, "SCN", egui::FontId::proportional(9.5), fg); }
+        Glyph::VecPdf => { p.text(c, egui::Align2::CENTER_CENTER, "PDF", egui::FontId::proportional(9.5), fg); }
+    }
+    resp.on_hover_text(tip).clicked()
+}
+#[allow(clippy::too_many_arguments)]
+pub fn draw_tabs(
+    ui: &mut egui::Ui,
+    tabs: &[DocumentState],
+    active: &mut usize,
+    new_tab: &mut bool,
+    close_tab: &mut Option<usize>,
+    go_home: &mut bool,
+    mode: &mut HubAction,
+    lang: Lang,
+    toggle_lang: &mut bool,
+) {
+    ui.horizontal(|ui| {
+        if ui
+            .add(
+                egui::Button::new(egui::RichText::new(format!("⌂ {}", lang.all_tools())).size(11.5))
+                    .fill(Color32::from_rgb(241, 245, 249)),
+            )
+            .clicked()
+        {
+            *go_home = true;
         }
-        VecIcon::Scan => {
-            p.rect_stroke(Rect::from_center_size(c, Vec2::new(12.0, 12.0)), 1.5, st, egui::StrokeKind::Inside);
-            p.line_segment([c + Vec2::new(-6.5, 0.0), c + Vec2::new(6.5, 0.0)], st);
+        ui.separator();
+        for (i, d) in tabs.iter().enumerate() {
+            let sel = i == *active;
+            if ui.selectable_label(sel, d.title.as_str()).clicked() {
+                *active = i;
+            }
+            if tabs.len() > 1 && ui.small_button("×").clicked() {
+                *close_tab = Some(i);
+            }
+            ui.add_space(4.0);
         }
-        VecIcon::Merge => {
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(-2.5, -1.5), Vec2::new(8.0, 10.0)), 1.0, thin, egui::StrokeKind::Inside);
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(2.5, 1.5), Vec2::new(8.0, 10.0)), 1.0, st, egui::StrokeKind::Inside);
+        if ui.button("+").on_hover_text(lang.new_tab_tip()).clicked() {
+            *new_tab = true;
         }
-        VecIcon::Impose => {
-            p.rect_stroke(Rect::from_center_size(c, Vec2::new(13.5, 9.5)), 1.0, st, egui::StrokeKind::Inside);
-            p.line_segment([c + Vec2::new(0.0, -4.5), c + Vec2::new(0.0, 4.5)], thin);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(
+                    egui::Button::new(egui::RichText::new(lang.badge()).strong().size(11.0))
+                        .fill(Color32::from_rgb(226, 232, 240)),
+                )
+                .on_hover_text("Switch language (EN / RU)")
+                .clicked()
+            {
+                *toggle_lang = true;
+            }
+            ui.separator();
+            let is_std = matches!(*mode, HubAction::Gost | HubAction::Merge);
+            let is_red = matches!(*mode, HubAction::RedactScan);
+            let is_ed = !is_std && !is_red;
+            if ui.selectable_label(is_std, lang.mode_standards()).clicked() {
+                *mode = HubAction::Gost;
+            }
+            if ui.selectable_label(is_red, lang.mode_redact()).clicked() {
+                *mode = HubAction::RedactScan;
+            }
+            if ui.selectable_label(is_ed, lang.mode_editor()).clicked() {
+                *mode = HubAction::NewDoc;
+            }
+        });
+    });
+}
+pub fn draw_toolbar(
+    ui: &mut egui::Ui,
+    mode: HubAction,
+    st: &mut ToolbarState,
+    doc: &mut DocumentState,
+    redact_mode: &mut bool,
+    lang: Lang,
+) -> ToolbarActions {
+    let mut act = ToolbarActions::default();
+    if let Some(DocBlock::Para(p)) = doc.blocks.get(doc.cursor_block) {
+        if let Some(r) = p.runs.first() {
+            st.font_name = r.font_name.clone();
+            st.font_pt = r.font_size_pt;
+            st.text_rgb = r.color.unwrap_or([18, 20, 26]);
         }
     }
-}
-pub fn draw_tabs(ctx: &egui::Context, titles: &[String], active: usize) -> ToolCmd {
-    let mut cmd = ToolCmd::None;
-    egui::TopBottomPanel::top("mtk_tabs")
-        .frame(
-            egui::Frame::new()
-                .fill(Color32::from_rgb(241, 243, 247))
-                .inner_margin(egui::Margin::symmetric(8, 4)),
-        )
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new("All Tools").strong()).clicked() {
-                    cmd = ToolCmd::GoHome;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        act.open_clicked = icon_btn(ui, Glyph::Open, false, lang.tip_open());
+        act.save_clicked = icon_btn(ui, Glyph::Save, false, lang.tip_save());
+        act.clear_clicked = icon_btn(ui, Glyph::Clear, false, lang.tip_clear());
+        ui.separator();
+
+        match mode {
+            HubAction::Merge => {
+                act.merge_clicked = icon_btn(ui, Glyph::Merge, false, lang.tip_merge());
+                act.impose_clicked = icon_btn(ui, Glyph::Impose, false, lang.tip_impose());
+                act.img_clicked = icon_btn(ui, Glyph::Img, false, lang.tip_add_scan());
+                act.rotate_clicked = icon_btn(ui, Glyph::Rotate, false, lang.tip_rotate());
+                ui.separator();
+                act.scan_pdf_clicked = icon_btn(ui, Glyph::ScanPdf, false, lang.tip_scan_pdf());
+            }
+            HubAction::RedactScan => {
+                act.stamp_clicked = icon_btn(ui, Glyph::Img, false, lang.tip_add_stamp());
+                act.wand_clicked = icon_btn(ui, Glyph::Wand, false, lang.tip_wand());
+                act.rotate_clicked = icon_btn(ui, Glyph::Rotate, false, lang.tip_rotate());
+                ui.separator();
+                if icon_btn(ui, Glyph::Redact, *redact_mode, lang.tip_redact()) {
+                    *redact_mode = !*redact_mode;
+                }
+                if icon_btn(ui, Glyph::Burn, !doc.redactions.is_empty(), lang.tip_burn()) && !doc.redactions.is_empty() {
+                    st.burn_confirm_open = true;
+                }
+                if !doc.redactions.is_empty() && icon_btn(ui, Glyph::Clear, false, lang.tip_clear_red()) {
+                    act.clear_redactions = true;
                 }
                 ui.separator();
-                for (i, t) in titles.iter().enumerate() {
-                    let act = i == active;
-                    let fill = if act { Color32::WHITE } else { Color32::from_rgb(230, 233, 239) };
-                    egui::Frame::new()
-                        .fill(fill)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(egui::Margin::symmetric(8, 3))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let lbl = RichText::new(t).size(12.5).color(if act {
-                                    Color32::from_rgb(20, 25, 35)
-                                } else {
-                                    Color32::from_rgb(90, 95, 105)
-                                });
-                                if ui.add(egui::Button::new(lbl).frame(false)).clicked() {
-                                    cmd = ToolCmd::SwitchTab(i);
-                                }
-                                if titles.len() > 1 && ui.small_button("×").clicked() {
-                                    cmd = ToolCmd::CloseTab(i);
-                                }
-                            });
-                        });
+                act.scan_pdf_clicked = icon_btn(ui, Glyph::ScanPdf, false, lang.tip_scan_pdf());
+                act.save_clicked |= icon_btn(ui, Glyph::VecPdf, false, lang.tip_vec_pdf());
+            }
+            HubAction::Gost => {
+                if icon_btn(ui, Glyph::Gost, st.gost_open, lang.tip_presets()) {
+                    st.gost_open = !st.gost_open;
                 }
-                if ui.button("+").on_hover_text("New Tab").clicked() {
-                    cmd = ToolCmd::NewDoc;
-                }
-            });
-        });
-    cmd
-}
-
-pub fn draw_toolbar(
-    ctx: &egui::Context,
-    mode: HubAction,
-    doc: &mut DocumentState,
-    st: &mut ToolbarState,
-    gost_kind: GostKind,
-    active_page: usize,
-) -> ToolCmd {
-    let mut cmd = ToolCmd::None;
-    egui::TopBottomPanel::top("mtk_ribbon")
-        .frame(
-            egui::Frame::new()
-                .fill(Color32::WHITE)
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(225, 228, 235)))
-                .inner_margin(egui::Margin::symmetric(10, 5)),
-        )
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                if vec_icon_btn(ui, VecIcon::Open, LayerTone::Neutral, false, true, "Open Document (Ctrl+O)") { cmd = ToolCmd::Open; }
-                if vec_icon_btn(ui, VecIcon::Save, LayerTone::Neutral, false, true, "Save As... (Ctrl+S)") { cmd = ToolCmd::SaveAs; }
-                if vec_icon_btn(ui, VecIcon::Clear, LayerTone::Neutral, false, true, "Clear sheet and start over") { cmd = ToolCmd::CloseDoc; }
                 ui.separator();
-
-                if mode == HubAction::ImposeAndMerge {
-                    if vec_icon_btn(ui, VecIcon::Merge, LayerTone::MediaRed, false, true, "Merge multiple files into one PDF") { cmd = ToolCmd::MergePdf; }
-                    if vec_icon_btn(ui, VecIcon::Impose, LayerTone::MediaRed, false, true, "Imposition: 2x A5 pages onto A4 (PDF)") { cmd = ToolCmd::ImposeA5ToA4; }
-                    if vec_icon_btn(ui, VecIcon::Image, LayerTone::MediaRed, false, true, "Add scan or image") { cmd = ToolCmd::AddImage; }
-                    if vec_icon_btn(ui, VecIcon::Rotate, LayerTone::MediaRed, false, true, "Rotate selected image 90 deg") { cmd = ToolCmd::RotateSelectedImg; }
-                    ui.separator();
-                    let xray_cnt = doc.xray.findings_count();
-                    let xray_lbl = if xray_cnt > 0 { format!("X-Ray ({xray_cnt})") } else { "X-Ray".into() };
-                    if ui.button(RichText::new(xray_lbl).color(Color32::from_rgb(15, 110, 145))).clicked() { cmd = ToolCmd::ToggleXray; }
-                    return;
+                act.merge_clicked = icon_btn(ui, Glyph::Merge, false, lang.tip_merge());
+                act.impose_clicked = icon_btn(ui, Glyph::Impose, false, lang.tip_impose());
+                ui.separator();
+                if icon_btn(ui, Glyph::Xray, st.xray_open, lang.tip_xray()) {
+                    st.xray_open = !st.xray_open;
                 }
-
-                if mode == HubAction::StampCensorScan {
-                    if vec_icon_btn(ui, VecIcon::Image, LayerTone::MediaRed, false, true, "Upload stamp or signature image") { cmd = ToolCmd::AddImage; }
-                    if vec_icon_btn(ui, VecIcon::Wand, LayerTone::MediaRed, false, true, "Remove white/gray background from stamp") { cmd = ToolCmd::StripStampBg; }
-                    if vec_icon_btn(ui, VecIcon::Rotate, LayerTone::MediaRed, false, true, "Rotate selected image 90 deg") { cmd = ToolCmd::RotateSelectedImg; }
-                    ui.separator();
-                    if vec_icon_btn(ui, VecIcon::Redact, LayerTone::MediaRed, st.redact_mode, true, "Redaction box drawing mode (PII)") {
-                        st.redact_mode = !st.redact_mode;
-                    }
-                    let has_red = !doc.redactions.is_empty();
-                    if vec_icon_btn(ui, VecIcon::Burn, LayerTone::MediaRed, false, has_red, "Permanently burn redacted areas") {
-                        st.burn_confirm_open = true;
-                    }
-                    if vec_icon_btn(ui, VecIcon::Clear, LayerTone::MediaRed, false, has_red, "Clear all redaction boxes") {
-                        cmd = ToolCmd::ClearRedactions;
-                    }
-                    ui.separator();
-                    if vec_icon_btn(ui, VecIcon::Scan, LayerTone::MediaRed, false, true, "Save As Scan (rasterized PDF)") { cmd = ToolCmd::ExportScanPdf; }
-                    if vec_icon_btn(ui, VecIcon::Pdf, LayerTone::Neutral, false, true, "Export vector PDF") { cmd = ToolCmd::ExportPdf; }
-                    return;
-                }
-                let is_land = doc.landscape_pages.contains(&active_page);
-                let ori_tip = if is_land {
-                    format!("Page {}: Landscape (click for Portrait)", active_page + 1)
-                } else {
-                    format!("Page {}: Portrait (click for Landscape)", active_page + 1)
-                };
-                if vec_icon_btn(ui, VecIcon::PageOri, LayerTone::Neutral, is_land, true, &ori_tip) {
+                act.print_clicked = icon_btn(ui, Glyph::Print, false, lang.tip_print());
+            }
+            _ => {
+                if icon_btn(ui, Glyph::Copy, false, lang.tip_copy()) { copy_selection(doc); }
+                if icon_btn(ui, Glyph::Paste, false, lang.tip_paste()) { paste_clipboard(doc); act.layout_dirty = true; }
+                if icon_btn(ui, Glyph::Undo, false, lang.tip_undo()) && doc.undo() { act.layout_dirty = true; }
+                ui.separator();
+                let families = available_font_families();
+                let mut f_sel = st.font_name.clone();
+                egui::ComboBox::from_id_salt("mtk_font").selected_text(&f_sel).width(118.0).show_ui(ui, |ui| {
+                    for f in &families { ui.selectable_value(&mut f_sel, f.clone(), f); }
+                });
+                if f_sel != st.font_name {
                     doc.push_undo();
-                    if let Some(pos) = doc.landscape_pages.iter().position(|&p| p == active_page) {
-                        doc.landscape_pages.remove(pos);
-                    } else {
-                        doc.landscape_pages.push(active_page);
+                    st.font_name = f_sel.clone();
+                    style_selection(doc, Some(f_sel), None, false, false);
+                    act.layout_dirty = true;
+                }
+                let mut s_sel = st.font_pt;
+                egui::ComboBox::from_id_salt("mtk_size").selected_text(format!("{} pt", s_sel as i32)).width(58.0).show_ui(ui, |ui| {
+                    for sz in [10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 22.0] {
+                        ui.selectable_value(&mut s_sel, sz, format!("{} pt", sz as i32));
                     }
+                });
+                if (s_sel - st.font_pt).abs() > 0.1 {
+                    doc.push_undo();
+                    st.font_pt = s_sel;
+                    style_selection(doc, None, Some(s_sel), false, false);
+                    act.layout_dirty = true;
+                }
+                if icon_btn(ui, Glyph::Bold, false, lang.tip_bold()) {
+                    doc.push_undo(); style_selection(doc, None, None, true, false); act.layout_dirty = true;
+                }
+                if icon_btn(ui, Glyph::Italic, false, lang.tip_italic()) {
+                    doc.push_undo(); style_selection(doc, None, None, false, true); act.layout_dirty = true;
+                }
+                if ui.color_edit_button_srgb(&mut st.text_rgb).on_hover_text(lang.tip_text_color()).changed() {
+                    style_selection_ex(doc, None, None, false, false, Some(Some(st.text_rgb)));
+                    act.layout_dirty = true;
+                }
+                if icon_btn(ui, Glyph::ResetColor, false, lang.tip_reset_color()) {
+                    st.text_rgb = [18, 20, 26];
+                    style_selection_ex(doc, None, None, false, false, Some(None));
+                    act.layout_dirty = true;
                 }
                 ui.separator();
-
-                let sel = has_selection(doc);
-                if vec_icon_btn(ui, VecIcon::Copy, LayerTone::TextBlue, false, sel, "Copy selection (Ctrl+C)") { copy_selection(doc); }
-                if vec_icon_btn(ui, VecIcon::Paste, LayerTone::TextBlue, false, true, "Paste from clipboard (Ctrl+V)") { paste_clipboard(doc); }
-                if vec_icon_btn(ui, VecIcon::Undo, LayerTone::Neutral, false, !doc.undo_stack.is_empty(), "Undo (Ctrl+Z)") { doc.undo(); }
+                if icon_btn(ui, Glyph::AlignL, false, lang.tip_align_l()) { set_align_for_selection(doc, TextAlign::Left); act.layout_dirty = true; }
+                if icon_btn(ui, Glyph::AlignC, false, lang.tip_align_c()) { set_align_for_selection(doc, TextAlign::Center); act.layout_dirty = true; }
+                if icon_btn(ui, Glyph::AlignR, false, lang.tip_align_r()) { set_align_for_selection(doc, TextAlign::Right); act.layout_dirty = true; }
+                if icon_btn(ui, Glyph::AlignJ, false, lang.tip_align_j()) { set_align_for_selection(doc, TextAlign::Justify); act.layout_dirty = true; }
                 ui.separator();
-
-                let fonts = ["PT Astra Serif", "PT Astra Sans", "PT Mono"];
-                egui::ComboBox::from_id_salt("f_sel")
-                    .selected_text(&st.font_name)
-                    .width(120.0)
-                    .show_ui(ui, |ui| {
-                        for f in fonts {
-                            if ui.selectable_value(&mut st.font_name, f.into(), f).clicked() {
-                                style_selection(doc, Some(f.into()), None, false, false);
-                            }
-                        }
-                    });
-                let sizes = [10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0];
-                egui::ComboBox::from_id_salt("s_sel")
-                    .selected_text(format!("{} pt", st.font_pt as i32))
-                    .width(60.0)
-                    .show_ui(ui, |ui| {
-                        for sz in sizes {
-                            if ui.selectable_value(&mut st.font_pt, sz, format!("{} pt", sz as i32)).clicked() {
-                                style_selection(doc, None, Some(sz), false, false);
-                            }
-                        }
-                    });
-                if ui.add_sized([26.0, 26.0], egui::Button::new(RichText::new("B").strong())).on_hover_text("Bold (Ctrl+B)").clicked() {
-                    style_selection(doc, None, None, true, false);
-                }
-                if ui.add_sized([26.0, 26.0], egui::Button::new(RichText::new("I").italics())).on_hover_text("Italic (Ctrl+I)").clicked() {
-                    style_selection(doc, None, None, false, true);
-                }
-                ui.separator();
-
-                let cur_al = doc.blocks.get(doc.cursor_block).and_then(|b| if let DocBlock::Para(p) = b { Some(p.align) } else { None }).unwrap_or(TextAlign::Left);
-                for (al, ic, tip) in [
-                    (TextAlign::Left, VecIcon::AlignL, "Align Left"),
-                    (TextAlign::Center, VecIcon::AlignC, "Align Center"),
-                    (TextAlign::Right, VecIcon::AlignR, "Align Right"),
-                    (TextAlign::Justify, VecIcon::AlignJ, "Justify"),
-                ] {
-                    if vec_icon_btn(ui, ic, LayerTone::TextBlue, cur_al == al, true, tip) { crate::clipboard::set_align_for_selection(doc, al); }
-                }
-                if vec_icon_btn(ui, VecIcon::Heading, LayerTone::TextBlue, false, true, "Format as Heading") {
+                if icon_btn(ui, Glyph::Heading, false, lang.tip_heading()) {
                     set_role_for_selection(doc, BlockRole::Heading, TextAlign::Center);
+                    style_selection(doc, None, Some(16.0), false, false);
+                    act.layout_dirty = true;
                 }
-                if vec_icon_btn(ui, VecIcon::BodyText, LayerTone::TextBlue, false, true, "Body Text") {
+                if icon_btn(ui, Glyph::Body, false, lang.tip_body()) {
                     set_role_for_selection(doc, BlockRole::Body, TextAlign::Left);
+                    style_selection(doc, None, Some(14.0), false, false);
+                    act.layout_dirty = true;
                 }
                 ui.separator();
-
-                if vec_icon_btn(ui, VecIcon::Image, LayerTone::MediaRed, false, true, "Insert image or stamp scan") { cmd = ToolCmd::AddImage; }
-                if vec_icon_btn(ui, VecIcon::Table, LayerTone::TextBlue, st.table_open, true, "Insert table") { st.table_open = !st.table_open; }
+                act.img_clicked = icon_btn(ui, Glyph::Img, false, lang.tip_insert_img());
+                if icon_btn(ui, Glyph::Table, st.show_tbl_pop, lang.tip_insert_tbl()) { st.show_tbl_pop = !st.show_tbl_pop; }
                 ui.separator();
-
-                let xray_cnt = doc.xray.findings_count();
-                let xray_lbl = if xray_cnt > 0 { format!("X-Ray ({xray_cnt})") } else { "X-Ray".into() };
-                if ui.button(RichText::new(xray_lbl).color(if xray_cnt > 0 { Color32::from_rgb(190, 60, 20) } else { Color32::from_rgb(15, 110, 145) }))
-                    .on_hover_text("Audit hidden metadata, macros & clean export")
-                    .clicked()
-                {
-                    cmd = ToolCmd::ToggleXray;
-                }
-                let gost_lbl = if mode == HubAction::NewGost { gost_kind.title() } else { "Presets" };
-                if ui.button(gost_lbl).on_hover_text("Check & apply ISO, DIN, APA, MLA, GOST layout standards").clicked() {
-                    cmd = ToolCmd::ToggleGost;
-                }
-                ui.separator();
-
-                if vec_icon_btn(ui, VecIcon::Search, LayerTone::TextBlue, st.find_open, true, "Find & Replace (Ctrl+F)") { st.find_open = !st.find_open; }
-                if vec_icon_btn(ui, VecIcon::Print, LayerTone::Neutral, false, true, "Quick Print (Ctrl+P)") { cmd = ToolCmd::QuickPrint; }
-                if vec_icon_btn(ui, VecIcon::Pdf, LayerTone::Neutral, false, true, "Export to PDF") { cmd = ToolCmd::ExportPdf; }
-            });
-
-            if st.find_open {
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label("Find:");
-                    let r = ui.add(egui::TextEdit::singleline(&mut doc.search_query).desired_width(140.0));
-                    if r.changed() { st.find_cursor = 0; }
-                    let matches = find_matches(doc);
-                    ui.label(RichText::new(format!("({})", matches.len())).color(Color32::GRAY));
-                    if ui.button("Next").clicked() && !matches.is_empty() {
-                        let idx = st.find_cursor % matches.len();
-                        let (bi, cs, ce) = matches.get(idx).copied().unwrap_or((0, 0, 0));
-                        doc.anchor = Some((bi, cs));
-                        doc.cursor_block = bi;
-                        doc.cursor_char = ce;
-                        st.find_cursor = idx + 1;
-                    }
-                    ui.label("Replace:");
-                    ui.add(egui::TextEdit::singleline(&mut st.replace_txt).desired_width(120.0));
-                    if ui.button("Replace").clicked() && !matches.is_empty() {
-                        let cur_idx = if st.find_cursor == 0 { 0 } else { (st.find_cursor - 1) % matches.len() };
-                        let (bi, cs, ce) = matches.get(cur_idx).copied().unwrap_or((0, 0, 0));
-                        doc.anchor = Some((bi, cs));
-                        doc.cursor_block = bi;
-                        doc.cursor_char = ce;
-                        doc.push_undo();
-                        crate::clipboard::delete_selection(doc);
-                        crate::clipboard::insert_text(doc, &st.replace_txt);
-                    }
-                });
+                if icon_btn(ui, Glyph::Xray, st.xray_open, lang.tip_xray()) { st.xray_open = !st.xray_open; }
+                if icon_btn(ui, Glyph::Gost, st.gost_open, lang.tip_presets()) { st.gost_open = !st.gost_open; }
+                if icon_btn(ui, Glyph::Search, st.show_find, lang.tip_search()) { st.show_find = !st.show_find; }
+                act.print_clicked = icon_btn(ui, Glyph::Print, false, lang.tip_print());
             }
-            if st.table_open {
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label("Rows:");
-                    ui.add(egui::DragValue::new(&mut st.tbl_rows).range(1..=30));
-                    ui.label("Cols:");
-                    ui.add(egui::DragValue::new(&mut st.tbl_cols).range(1..=12));
-                    ui.checkbox(&mut st.tbl_borders, "Visible borders");
-                    if ui.button("Insert table").clicked() {
-                        st.table_open = false;
-                        cmd = ToolCmd::InsertTable;
+        }
+    });
+    if st.show_find {
+        ui.horizontal(|ui| {
+            ui.label(lang.lbl_find());
+            if ui.text_edit_singleline(&mut st.find_text).changed() {
+                doc.search_query = st.find_text.clone();
+            }
+            if ui.button(lang.btn_next()).clicked() && !st.find_text.is_empty() {
+                let q = st.find_text.to_lowercase();
+                let n = doc.blocks.len();
+                for step in 1..=n {
+                    let bi = (doc.cursor_block + step) % n;
+                    if let Some(DocBlock::Para(p)) = doc.blocks.get(bi) {
+                        let full: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+                        if let Some(byte_pos) = full.to_lowercase().find(&q) {
+                            let c0 = full.get(..byte_pos).unwrap_or("").chars().count();
+                            let c1 = c0 + st.find_text.chars().count();
+                            doc.anchor = Some((bi, c0));
+                            doc.cursor_block = bi;
+                            doc.cursor_char = c1;
+                            break;
+                        }
                     }
-                });
+                }
+            }
+            ui.label(lang.lbl_replace());
+            ui.text_edit_singleline(&mut st.repl_text);
+            if ui.button(lang.btn_replace()).clicked() && !st.find_text.is_empty() {
+                doc.push_undo();
+                for b in &mut doc.blocks {
+                    if let DocBlock::Para(p) = b {
+                        for r in &mut p.runs {
+                            if r.text.contains(&st.find_text) {
+                                r.text = r.text.replace(&st.find_text, &st.repl_text);
+                            }
+                        }
+                    }
+                }
+                act.layout_dirty = true;
             }
         });
+    }
+    if st.show_tbl_pop {
+        ui.horizontal(|ui| {
+            ui.label(lang.lbl_rows());
+            ui.add(egui::DragValue::new(&mut st.tbl_rows).range(1..=20));
+            ui.label(lang.lbl_cols());
+            ui.add(egui::DragValue::new(&mut st.tbl_cols).range(1..=10));
+            ui.checkbox(&mut st.tbl_borders, lang.chk_borders());
+            if ui.button(lang.btn_insert_tbl()).clicked() {
+                doc.push_undo();
+                let cw = doc.geom.canvas_w_mm() / st.tbl_cols.max(1) as f32;
+                doc.blocks.insert(
+                    (doc.cursor_block + 1).min(doc.blocks.len()),
+                    DocBlock::Table(TableBlock {
+                        rows: vec![vec![String::new(); st.tbl_cols]; st.tbl_rows],
+                        col_widths_mm: vec![cw; st.tbl_cols],
+                        borders: st.tbl_borders,
+                    }),
+                );
+                st.show_tbl_pop = false;
+                act.layout_dirty = true;
+            }
+        });
+    }
     if st.burn_confirm_open {
         let mut open = st.burn_confirm_open;
-        egui::Window::new("Permanent Data Redaction (Burn)")
+        egui::Window::new(lang.burn_win_title())
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label("Selected areas will be physically purged from text, tables, and images.");
-                ui.colored_label(Color32::from_rgb(190, 45, 45), "Warning: This action cannot be undone with Ctrl+Z!");
-                ui.add_space(10.0);
-                if ui.button(RichText::new("Replace with █ (preserve layout)").strong()).clicked() {
-                    st.burn_confirm_open = false;
-                    cmd = ToolCmd::BurnRedactionsKeep;
-                }
-                ui.add_space(4.0);
-                if ui.button("Cut completely (reflow text)").clicked() {
-                    st.burn_confirm_open = false;
-                    cmd = ToolCmd::BurnRedactionsCut;
-                }
-                ui.add_space(4.0);
-                if ui.button("Cancel").clicked() {
-                    st.burn_confirm_open = false;
-                }
+            .collapsible(false)
+            .show(ui.ctx(), |ui| {
+                ui.label(lang.burn_desc());
+                ui.colored_label(Color32::from_rgb(220, 38, 38), lang.burn_warn());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button(lang.burn_keep()).clicked() {
+                        act.burn_keep = true;
+                        st.burn_confirm_open = false;
+                    }
+                    if ui.button(lang.burn_cut()).clicked() {
+                        act.burn_cut = true;
+                        st.burn_confirm_open = false;
+                    }
+                    if ui.button(lang.btn_cancel()).clicked() {
+                        st.burn_confirm_open = false;
+                    }
+                });
             });
         st.burn_confirm_open = open;
     }
-    cmd
+    act
 }
 
-fn find_matches(doc: &DocumentState) -> Vec<(usize, usize, usize)> {
-    let mut out = Vec::new();
-    let q_chars: Vec<_> = doc.search_query.to_lowercase().chars().collect();
-    if q_chars.is_empty() {
-        return out;
-    }
-    for (bi, b) in doc.blocks.iter().enumerate() {
-        if let DocBlock::Para(p) = b {
-            let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
-            let t_chars: Vec<_> = text.to_lowercase().chars().collect();
-            if t_chars.len() >= q_chars.len() {
-                for i in 0..=(t_chars.len() - q_chars.len()) {
-                    if t_chars.get(i..i + q_chars.len()) == Some(q_chars.as_slice()) {
-                        out.push((bi, i, i + q_chars.len()));
-                    }
-                }
-            }
-        }
-    }
-    out
-}

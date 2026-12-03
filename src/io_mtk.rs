@@ -1,7 +1,8 @@
-﻿use crate::io_guard::decode_text_smart;
+﻿use crate::i18n::Lang;
+use crate::io_guard::decode_text_smart;
 use crate::model::{
-    next_image_id, BlockRole, DocBlock, DocumentState, ImageBlock, PageGeometry, Paragraph,
-    TableBlock, TextAlign, TextRun,
+    next_image_id, BlockRole, DocBlock, DocumentState, ImageBlock, ImageLayer, PageGeometry,
+    Paragraph, TableBlock, TextAlign, TextRun,
 };
 use std::io::Cursor;
 use std::path::Path;
@@ -9,28 +10,12 @@ use std::sync::Arc;
 
 pub fn save_mtk(doc: &DocumentState, path: &Path) -> Result<(), String> {
     let g = &doc.geom;
-    let lp = doc
-        .landscape_pages
-        .iter()
-        .map(|p| p.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    let pb = doc
-        .page_breaks
-        .iter()
-        .map(|(b, c)| format!("{b}:{c}"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let lp = doc.landscape_pages.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",");
+    let pb = doc.page_breaks.iter().map(|(b, c)| format!("{b}:{c}")).collect::<Vec<_>>().join(",");
     let mut lines = vec![format!(
         "MTK1|{}|{}|{}|{}|{}|{}|{}|{}",
-        g.width_mm,
-        g.height_mm,
-        g.margin_top_mm,
-        g.margin_bottom_mm,
-        g.margin_left_mm,
-        g.margin_right_mm,
-        lp,
-        pb
+        g.width_mm, g.height_mm, g.margin_top_mm, g.margin_bottom_mm,
+        g.margin_left_mm, g.margin_right_mm, lp, pb
     )];
     for b in &doc.blocks {
         match b {
@@ -42,54 +27,38 @@ pub fn save_mtk(doc: &DocumentState, path: &Path) -> Result<(), String> {
                     TextAlign::Justify => "J",
                 };
                 let rl = if p.role == BlockRole::Heading { "H" } else { "B" };
-                let segs: Vec<String> = p
-                    .runs
-                    .iter()
-                    .map(|r| {
-                        format!(
-                            "{};{};{};{};{}",
-                            if r.bold { 1 } else { 0 },
-                            if r.italic { 1 } else { 0 },
-                            r.font_size_pt,
-                            esc(&r.font_name),
-                            esc(&r.text)
-                        )
-                    })
-                    .collect();
-                lines.push(format!(
-                    "P2|{}|{}|{:.2}|{}",
-                    al,
-                    rl,
-                    p.first_line_mm,
-                    segs.join("\t")
-                ));
+                let segs: Vec<String> = p.runs.iter().map(|r| {
+                    let col_s = r.color.map(|[cr, cg, cb]| format!("{cr:02X}{cg:02X}{cb:02X}")).unwrap_or_default();
+                    let ofn = r.orig_font_name.as_deref().unwrap_or("");
+                    format!(
+                        "{};{};{};{};{};{};{}",
+                        if r.bold { 1 } else { 0 },
+                        if r.italic { 1 } else { 0 },
+                        r.font_size_pt,
+                        esc(&r.font_name),
+                        esc(&r.text),
+                        col_s,
+                        esc(ofn)
+                    )
+                }).collect();
+                lines.push(format!("P3|{}|{}|{:.2}|{}", al, rl, p.first_line_mm, segs.join("\t")));
             }
             DocBlock::Table(tb) => {
-                let ws = tb
-                    .col_widths_mm
-                    .iter()
-                    .map(|w| w.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let rs = tb
-                    .rows
-                    .iter()
-                    .map(|r| r.iter().map(|c| esc(c)).collect::<Vec<_>>().join(";"))
-                    .collect::<Vec<_>>()
-                    .join("\t");
-                lines.push(format!(
-                    "T|{}|{}|{}",
-                    if tb.borders { 1 } else { 0 },
-                    ws,
-                    rs
-                ));
+                let ws = tb.col_widths_mm.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(",");
+                let rs = tb.rows.iter().map(|r| r.iter().map(|c| esc(c)).collect::<Vec<_>>().join(";")).collect::<Vec<_>>().join("\t");
+                lines.push(format!("T|{}|{}|{}", if tb.borders { 1 } else { 0 }, ws, rs));
             }
             DocBlock::Img(im) => {
                 let png = encode_png(&im.rgba, im.width_px, im.height_px)?;
+                let lcode = match im.layer {
+                    ImageLayer::Underlay => 0,
+                    ImageLayer::InlineFlow => 1,
+                    ImageLayer::OverlayStamp => 2,
+                };
                 lines.push(format!(
                     "I|{}|{}|{}|{}|{}|{}|{}|{}|{:.2}|{:.2}|{:.2}|{}",
                     im.page, im.x_mm, im.y_mm, im.w_mm, im.h_mm, im.width_px, b64_enc(&png),
-                    if im.is_stamp { 1 } else { 0 }, im.brightness, im.contrast, im.opacity, if im.tint_blue { 1 } else { 0 }
+                    lcode, im.brightness, im.contrast, im.opacity, if im.tint_blue { 1 } else { 0 }
                 ));
             }
         }
@@ -99,13 +68,14 @@ pub fn save_mtk(doc: &DocumentState, path: &Path) -> Result<(), String> {
     }
     std::fs::write(path, lines.join("\n")).map_err(|e| e.to_string())
 }
-pub fn open_mtk_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
+
+pub fn open_mtk_bytes(bytes: &[u8], lang: Lang) -> Result<DocumentState, String> {
     let raw = decode_text_smart(bytes);
     let mut it = raw.lines();
-    let hdr = it.next().ok_or("Пустой файл")?;
+    let hdr = it.next().ok_or_else(|| lang.pick("Empty file", "Пустой файл").to_string())?;
     let hp: Vec<&str> = hdr.split('|').collect();
     if hp.len() < 7 || hp.first() != Some(&"MTK1") {
-        return Err("Повреждённый заголовок MTK".into());
+        return Err(lang.pick("Corrupted MTK file header", "Повреждённый заголовок MTK").into());
     }
     let gf = |i: usize, d: f32| hp.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
     let mut doc = DocumentState::new_notepad();
@@ -119,23 +89,17 @@ pub fn open_mtk_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
         margin_right_mm: gf(6, 15.0),
     };
     if let Some(lp_s) = hp.get(7) {
-        doc.landscape_pages = lp_s
-            .split(',')
-            .filter_map(|s| s.trim().parse().ok())
-            .collect();
+        doc.landscape_pages = lp_s.split(',').filter_map(|s| s.trim().parse().ok()).collect();
     }
     if let Some(pb_s) = hp.get(8) {
-        doc.page_breaks = pb_s
-            .split(',')
-            .filter_map(|s| {
-                let (a, b) = s.split_once(':')?;
-                Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
-            })
-            .collect();
+        doc.page_breaks = pb_s.split(',').filter_map(|s| {
+            let (a, b) = s.split_once(':')?;
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        }).collect();
     }
     doc.blocks.clear();
     for line in it {
-        if line.starts_with("P2|") {
+        if line.starts_with("P3|") || line.starts_with("P2|") {
             let p: Vec<&str> = line.splitn(5, '|').collect();
             if p.len() == 5 {
                 let align = match p.get(1).copied() {
@@ -147,7 +111,9 @@ pub fn open_mtk_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
                 let role = if p.get(2) == Some(&"H") { BlockRole::Heading } else { BlockRole::Body };
                 let first_line_mm = p.get(3).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0).clamp(0.0, 50.0);
                 let runs = parse_runs_str(p.get(4).unwrap_or(&""));
-                doc.blocks.push(DocBlock::Para(Paragraph { runs, align, role, first_line_mm, left_indent_mm: 0.0, pos_mm: None }));
+                doc.blocks.push(DocBlock::Para(Paragraph {
+                    runs, align, role, first_line_mm, left_indent_mm: 0.0, pos_mm: None, page: 0,
+                }));
             }
             continue;
         }
@@ -162,13 +128,16 @@ pub fn open_mtk_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
             };
             let role = if p.get(2) == Some(&"H") { BlockRole::Heading } else { BlockRole::Body };
             let runs = parse_runs_str(p.get(3).unwrap_or(&""));
-            doc.blocks.push(DocBlock::Para(Paragraph { runs, align, role, first_line_mm: 0.0 , left_indent_mm: 0.0, pos_mm: None }));
+            doc.blocks.push(DocBlock::Para(Paragraph {
+                runs, align, role, first_line_mm: 0.0, left_indent_mm: 0.0, pos_mm: None, page: 0,
+            }));
         } else if p.first() == Some(&"T") {
             let borders = p.get(1) == Some(&"1");
             let col_widths_mm = p.get(2).unwrap_or(&"").split(',').filter_map(|s| s.parse().ok()).collect();
             let rows = p.get(3).unwrap_or(&"").split('\t').map(|r| r.split(';').map(unesc).collect()).collect();
             doc.blocks.push(DocBlock::Table(TableBlock { rows, col_widths_mm, borders }));
-        } else if p.first() == Some(&"R") {
+        }
+        else if p.first() == Some(&"R") {
             let rp: Vec<&str> = line.splitn(6, '|').collect();
             if rp.len() == 6 {
                 let rv = |i: usize, d: f32| rp.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
@@ -182,6 +151,11 @@ pub fn open_mtk_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
                 if let Ok(bytes) = b64_dec(ip.get(7).unwrap_or(&"")) {
                     if let Ok(img) = image::load_from_memory(&bytes) {
                         let rgba = img.to_rgba8();
+                        let layer = match ip.get(8).copied() {
+                            Some("0") => ImageLayer::Underlay,
+                            Some("2") => ImageLayer::OverlayStamp,
+                            _ => ImageLayer::InlineFlow,
+                        };
                         doc.blocks.push(DocBlock::Img(ImageBlock {
                             id: next_image_id(),
                             page: ip.get(1).and_then(|s| s.parse().ok()).unwrap_or(0),
@@ -189,7 +163,8 @@ pub fn open_mtk_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
                             w_mm: iv(4, 60.0), h_mm: iv(5, 40.0),
                             width_px: rgba.width() as usize, height_px: rgba.height() as usize,
                             rgba: Arc::new(rgba.clone().into_raw()), orig_rgba: Arc::new(rgba.into_raw()),
-                            is_stamp: ip.get(8) == Some(&"1"), brightness: iv(9, 0.0), contrast: iv(10, 1.0), opacity: iv(11, 1.0), tint_blue: ip.get(12) == Some(&"1"),
+                            layer, brightness: iv(9, 0.0),
+                            contrast: iv(10, 1.0), opacity: iv(11, 1.0), tint_blue: ip.get(12) == Some(&"1"),
                         }));
                     }
                 }
@@ -199,55 +174,62 @@ pub fn open_mtk_bytes(bytes: &[u8]) -> Result<DocumentState, String> {
     doc.ensure_text_cursor();
     Ok(doc)
 }
-
 fn parse_runs_str(raw: &str) -> Vec<TextRun> {
     let mut runs = Vec::new();
     for seg in raw.split('\t') {
-        let sp: Vec<&str> = seg.splitn(5, ';').collect();
-        if sp.len() == 5 {
+        let sp: Vec<&str> = seg.splitn(7, ';').collect();
+        if sp.len() >= 5 {
+            let color = sp.get(5).and_then(|h| {
+                if h.len() == 6 {
+                    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+                    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+                    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+                    Some([r, g, b])
+                } else {
+                    None
+                }
+            });
+            let orig_font_name = sp.get(6).and_then(|s| {
+                let u = unesc(s);
+                if u.is_empty() { None } else { Some(u) }
+            });
             runs.push(TextRun {
                 bold: sp.first() == Some(&"1"),
                 italic: sp.get(1) == Some(&"1"),
                 font_size_pt: sp.get(2).and_then(|s| s.parse().ok()).unwrap_or(14.0),
                 font_name: unesc(sp.get(3).unwrap_or(&"")),
                 text: unesc(sp.get(4).unwrap_or(&"")),
+                orig_font_name,
+                color,
+                hidden_layer: false,
             });
         }
     }
     if runs.is_empty() {
-        runs.push(TextRun { text: String::new(), bold: false, italic: false, font_size_pt: 14.0, font_name: "PT Astra Serif".into() });
+        runs.push(TextRun::default_plain(String::new()));
     }
     runs
 }
 
 pub fn decode_zip_image(bytes: &[u8], x_mm: f32, y_mm: f32, max_w: f32) -> Option<DocBlock> {
     let mut img = image::load_from_memory(bytes).ok()?;
-    if img.width() > 1500 || img.height() > 1500 { img = img.resize(1500, 1500, image::imageops::FilterType::Triangle); }
+    if img.width() > 1500 || img.height() > 1500 {
+        img = img.resize(1500, 1500, image::imageops::FilterType::Triangle);
+    }
     let rgba = img.to_rgba8();
     let (w, h) = (rgba.width() as usize, rgba.height() as usize);
     let w_mm = (w as f32 * 0.264).clamp(15.0, max_w);
     let h_mm = w_mm * (h as f32 / w.max(1) as f32);
     Some(DocBlock::Img(ImageBlock {
-        id: next_image_id(),
-        page: 0,
-        x_mm, y_mm, w_mm, h_mm,
-        width_px: w, height_px: h,
+        id: next_image_id(), page: 0, x_mm, y_mm, w_mm, h_mm, width_px: w, height_px: h,
         rgba: Arc::new(rgba.clone().into_raw()), orig_rgba: Arc::new(rgba.into_raw()),
-        is_stamp: false, brightness: 0.0, contrast: 1.0, opacity: 1.0, tint_blue: false,
+        layer: ImageLayer::InlineFlow, brightness: 0.0, contrast: 1.0, opacity: 1.0, tint_blue: false,
     }))
 }
-
 pub fn encode_png(rgba: &[u8], w: usize, h: usize) -> Result<Vec<u8>, String> {
     let mut cur = Cursor::new(Vec::new());
-    image::write_buffer_with_format(
-        &mut cur,
-        rgba,
-        w as u32,
-        h as u32,
-        image::ColorType::Rgba8,
-        image::ImageFormat::Png,
-    )
-    .map_err(|e| e.to_string())?;
+    image::write_buffer_with_format(&mut cur, rgba, w as u32, h as u32, image::ColorType::Rgba8, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
     Ok(cur.into_inner())
 }
 
@@ -268,11 +250,7 @@ fn esc(s: &str) -> String {
 }
 
 fn unesc(s: &str) -> String {
-    s.replace("\\p", "|")
-        .replace("\\s", ";")
-        .replace("\\t", "\t")
-        .replace("\\n", "\n")
-        .replace("\\\\", "\\")
+    s.replace("\\p", "|").replace("\\s", ";").replace("\\t", "\t").replace("\\n", "\n").replace("\\\\", "\\")
 }
 
 fn b64_enc(d: &[u8]) -> String {

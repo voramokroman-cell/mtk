@@ -1,3 +1,4 @@
+﻿use crate::i18n::Lang;
 use crate::model::DocumentState;
 use std::io::Read;
 use std::path::Path;
@@ -25,13 +26,12 @@ pub fn read_bounded<R: Read>(mut r: R, limit: u64, budget: &mut u64) -> Result<V
         }
         *budget += n as u64;
         if *budget > MAX_FILE_BYTES || out.len() as u64 + n as u64 > limit {
-            return Err("Превышен безопасный лимит размера файла".into());
+            return Err("Safe file size limit exceeded (64 MB max)".into());
         }
         out.extend_from_slice(&buf[..n]);
     }
     Ok(out)
 }
-
 pub fn decode_text_smart(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8_lossy(bytes.get(3..).unwrap_or(&[])).into_owned();
@@ -51,8 +51,7 @@ pub fn decode_text_smart(bytes: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_owned();
     }
-    let mut score_1251 = 0i32;
-    let mut score_866 = 0i32;
+    let (mut score_1251, mut score_866) = (0i32, 0i32);
     for &b in bytes {
         match b {
             0xC0..=0xFF => score_1251 += 2,
@@ -86,7 +85,7 @@ pub fn decode_text_smart(bytes: &[u8]) -> String {
                 0xB8 => 'ё',
                 0xB9 => '№',
                 0x96 => '–',
-                0x97 => '—',
+                0x97 => '-',
                 0xAB => '«',
                 0xBB => '»',
                 0xC0..=0xDF => char::from_u32(0x0410 + (b - 0xC0) as u32).unwrap_or(' '),
@@ -98,10 +97,15 @@ pub fn decode_text_smart(bytes: &[u8]) -> String {
     }
     out
 }
-pub fn open_any(path: &Path) -> Result<DocumentState, String> {
+pub fn open_any(path: &Path, lang: Lang) -> Result<DocumentState, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.len() > MAX_FILE_BYTES {
-        return Err("Файл больше 64 МБ — отклонено защитой".into());
+        return Err(lang
+            .pick(
+                "File exceeds 64 MB safety limit",
+                "Файл больше 64 МБ - отклонено защитой",
+            )
+            .into());
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let ext = path
@@ -116,13 +120,13 @@ pub fn open_any(path: &Path) -> Result<DocumentState, String> {
         .to_string();
 
     let mut doc = if bytes.starts_with(b"MTK1|") || ext == "mtk" {
-        crate::io_mtk::open_mtk_bytes(&bytes)?
+        crate::io_mtk::open_mtk_bytes(&bytes, lang)?
     } else if ext == "docx" || ext == "docm" {
-        crate::docx_io::open_docx_bytes(&bytes)?
+        crate::docx_io::open_docx_bytes(&bytes, lang)?
     } else if bytes.starts_with(b"%PDF") || ext == "pdf" {
-        crate::pdf_io::open_pdf_bytes(&bytes)?
+        crate::pdf_v2::import_pdf_v2(path)?
     } else {
-        crate::import_io::open_legacy_or_text(&bytes, &ext)?
+        crate::import_io::open_legacy_or_text(&bytes, &ext, lang)?
     };
     doc.title = fname;
     doc.source_path = Some(path.to_path_buf());

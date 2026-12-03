@@ -1,5 +1,5 @@
-use crate::fonts::{font_slot_index, EMBEDDED_FONTS};
-use crate::model::{next_image_id, ImageBlock, PageGeometry};
+﻿use crate::fonts::{font_slot_index, EMBEDDED_FONTS};
+use crate::model::{next_image_id, ImageBlock, ImageLayer, PageGeometry};
 use crate::mtk_layout::{BoxContent, MtkBox, MtkSheet};
 use crate::pdf_io::export_sheets_to_pdf;
 use image::{imageops, RgbaImage};
@@ -13,9 +13,7 @@ pub fn apply_image_color_fx(im: &mut ImageBlock) {
     let op = im.opacity.clamp(0.05, 1.0);
     for px in raw.chunks_exact_mut(4) {
         let a = px.get(3).copied().unwrap_or(0);
-        if a == 0 {
-            continue;
-        }
+        if a == 0 { continue; }
         let mut r = px.first().copied().unwrap_or(0) as f32;
         let mut g = px.get(1).copied().unwrap_or(0) as f32;
         let mut b = px.get(2).copied().unwrap_or(0) as f32;
@@ -69,7 +67,7 @@ pub fn strip_stamp_background(im: &mut ImageBlock) {
     let arc = Arc::new(raw);
     im.orig_rgba = arc.clone();
     im.rgba = arc;
-    im.is_stamp = true;
+    im.layer = ImageLayer::OverlayStamp;
     if im.w_mm > 48.0 {
         let sc = 42.0 / im.w_mm;
         im.w_mm *= sc;
@@ -77,7 +75,6 @@ pub fn strip_stamp_background(im: &mut ImageBlock) {
     }
     apply_image_color_fx(im);
 }
-
 pub fn rotate_image_90(im: &mut ImageBlock) {
     let Some(buf) = RgbaImage::from_raw(im.width_px as u32, im.height_px as u32, (*im.orig_rgba).clone()) else {
         return;
@@ -89,6 +86,7 @@ pub fn rotate_image_90(im: &mut ImageBlock) {
     im.orig_rgba = Arc::new(rot.into_raw());
     apply_image_color_fx(im);
 }
+
 pub fn impose_2up_a5_to_a4(sheets: &[MtkSheet]) -> Vec<MtkSheet> {
     let a4_land = PageGeometry {
         width_mm: 297.0,
@@ -101,6 +99,7 @@ pub fn impose_2up_a5_to_a4(sheets: &[MtkSheet]) -> Vec<MtkSheet> {
     let mut out = Vec::new();
     for pair in sheets.chunks(2) {
         let mut boxes = Vec::new();
+        let mut lines = Vec::new();
         for (slot, sh) in pair.iter().enumerate() {
             let half_w = 142.0_f32;
             let max_h = 194.0_f32;
@@ -109,6 +108,16 @@ pub fn impose_2up_a5_to_a4(sheets: &[MtkSheet]) -> Vec<MtkSheet> {
             let sc = sx.min(sy);
             let ox = if slot == 0 { 6.0 } else { 151.0 };
             let oy = 8.0 + (max_h - sh.geom.height_mm * sc) * 0.5;
+            for ln in &sh.lines {
+                lines.push(crate::model::PdfLine {
+                    page: out.len(),
+                    x0_mm: ox + ln.x0_mm * sc,
+                    y0_mm: oy + ln.y0_mm * sc,
+                    x1_mm: ox + ln.x1_mm * sc,
+                    y1_mm: oy + ln.y1_mm * sc,
+                    is_blue: ln.is_blue,
+                });
+            }
             for bx in &sh.boxes {
                 let mut nb = bx.clone();
                 nb.x_mm = ox + bx.x_mm * sc;
@@ -121,7 +130,7 @@ pub fn impose_2up_a5_to_a4(sheets: &[MtkSheet]) -> Vec<MtkSheet> {
                 boxes.push(nb);
             }
         }
-        out.push(MtkSheet { geom: a4_land.clone(), boxes });
+        out.push(MtkSheet { geom: a4_land.clone(), lines, boxes });
     }
     out
 }
@@ -150,12 +159,15 @@ pub fn export_as_scan_pdf(
 
         for bx in &sh.boxes {
             if let BoxContent::Img { im, .. } = &bx.content {
-                if !im.is_stamp {
+                if !im.layer.is_overlay() {
                     blit_img_to_scan(&mut buf, w_px, h_px, im, bx.x_mm * mm_to_px, bx.y_mm * mm_to_px, bx.w_mm * mm_to_px, bx.h_mm * mm_to_px);
                 }
             }
         }
-
+        for ln in &sh.lines {
+            let col = if ln.is_blue { [30, 64, 175, 255] } else { [35, 40, 50, 255] };
+            draw_line_scan(&mut buf, w_px, h_px, ln.x0_mm * mm_to_px, ln.y0_mm * mm_to_px, ln.x1_mm * mm_to_px, ln.y1_mm * mm_to_px, col);
+        }
         for bx in &sh.boxes {
             match &bx.content {
                 BoxContent::Text { text, bold, italic, font_pt, font_name, .. } => {
@@ -220,7 +232,7 @@ pub fn export_as_scan_pdf(
         }
         for bx in &sh.boxes {
             if let BoxContent::Img { im, .. } = &bx.content {
-                if im.is_stamp {
+                if im.layer.is_overlay() {
                     blit_img_to_scan(&mut buf, w_px, h_px, im, bx.x_mm * mm_to_px, bx.y_mm * mm_to_px, bx.w_mm * mm_to_px, bx.h_mm * mm_to_px);
                 }
             }
@@ -239,7 +251,6 @@ pub fn export_as_scan_pdf(
                 }
             }
         }
-
         if scan_look {
             apply_scan_distortion(&mut buf, w_px, h_px, si as u32);
         }
@@ -248,15 +259,29 @@ pub fn export_as_scan_pdf(
             id: next_image_id(), width_px: w_px, height_px: h_px,
             w_mm: sh.geom.width_mm, h_mm: sh.geom.height_mm,
             rgba: arc.clone(), orig_rgba: arc, page: si, x_mm: 0.0, y_mm: 0.0,
-            is_stamp: false, brightness: 0.0, contrast: 1.0, opacity: 1.0, tint_blue: false,
+            layer: ImageLayer::Underlay, brightness: 0.0, contrast: 1.0, opacity: 1.0, tint_blue: false,
         };
         scan_sheets.push(MtkSheet {
             geom: sh.geom.clone(),
+            lines: Vec::new(),
             boxes: vec![MtkBox { x_mm: 0.0, y_mm: 0.0, w_mm: sh.geom.width_mm, h_mm: sh.geom.height_mm, content: BoxContent::Img { block_idx: 0, im } }],
         });
     }
     export_sheets_to_pdf(&scan_sheets, path)
 }
+fn draw_line_scan(buf: &mut [u8], bw: usize, bh: usize, x0: f32, y0: f32, x1: f32, y1: f32, c: [u8; 4]) {
+    let steps = (x1 - x0).abs().max((y1 - y0).abs()).ceil().max(1.0) as i32;
+    for s in 0..=steps {
+        let t = s as f32 / steps as f32;
+        let px = (x0 + (x1 - x0) * t).round() as i32;
+        let py = (y0 + (y1 - y0) * t).round() as i32;
+        if px >= 0 && py >= 0 && (px as usize) < bw && (py as usize) < bh {
+            let idx = (py as usize * bw + px as usize) * 4;
+            if let Some(dst) = buf.get_mut(idx..idx + 4) { dst.copy_from_slice(&c); }
+        }
+    }
+}
+
 fn blit_img_to_scan(buf: &mut [u8], bw: usize, bh: usize, im: &ImageBlock, x: f32, y: f32, w: f32, h: f32) {
     let x0 = x.round() as i32;
     let y0 = y.round() as i32;
@@ -278,7 +303,6 @@ fn blit_img_to_scan(buf: &mut [u8], bw: usize, bh: usize, im: &ImageBlock, x: f3
         }
     }
 }
-
 fn blend_pixel(buf: &mut [u8], idx: usize, sr: u8, sg: u8, sb: u8, sa: u8) {
     if sa == 0 { return; }
     if let Some(dp) = buf.get_mut(idx..idx + 4) {
@@ -344,18 +368,14 @@ pub fn burn_redactions_permanent(
     keep_layout: bool,
     clear_history: bool,
 ) {
-    if doc.redactions.is_empty() {
-        return;
-    }
+    if doc.redactions.is_empty() { return; }
     let mut mask_chars: std::collections::BTreeMap<usize, std::collections::BTreeSet<usize>> = std::collections::BTreeMap::new();
     let mut mask_cells: std::collections::BTreeSet<(usize, usize, usize)> = std::collections::BTreeSet::new();
     for &(rsi, rx, ry, rw, rh) in &doc.redactions {
         let Some(sh) = sheets.get(rsi) else { continue };
         let (rx1, ry1) = (rx + rw, ry + rh);
         for bx in &sh.boxes {
-            if bx.x_mm + bx.w_mm < rx || bx.x_mm > rx1 || bx.y_mm + bx.h_mm < ry || bx.y_mm > ry1 {
-                continue;
-            }
+            if bx.x_mm + bx.w_mm < rx || bx.x_mm > rx1 || bx.y_mm + bx.h_mm < ry || bx.y_mm > ry1 { continue; }
             match &bx.content {
                 BoxContent::Text { block_idx, char_start, text, .. } => {
                     let cnt = text.chars().count();
@@ -364,15 +384,10 @@ pub fn burn_redactions_permanent(
                     let set = mask_chars.entry(*block_idx).or_default();
                     for k in 0..cnt {
                         let cx0 = bx.x_mm + k as f32 * cw;
-                        let cx1 = cx0 + cw;
-                        if cx1 > rx && cx0 < rx1 {
-                            set.insert(*char_start + k);
-                        }
+                        if cx0 + cw > rx && cx0 < rx1 { set.insert(*char_start + k); }
                     }
                 }
-                BoxContent::Cell { block_idx, row, col, .. } => {
-                    mask_cells.insert((*block_idx, *row, *col));
-                }
+                BoxContent::Cell { block_idx, row, col, .. } => { mask_cells.insert((*block_idx, *row, *col)); }
                 BoxContent::Img { .. } => {}
             }
         }
@@ -383,11 +398,7 @@ pub fn burn_redactions_permanent(
             for r in &mut p.runs {
                 let mut rebuilt = String::with_capacity(r.text.len());
                 for ch in r.text.chars() {
-                    if set.contains(&pos) {
-                        if keep_layout { rebuilt.push('█'); }
-                    } else {
-                        rebuilt.push(ch);
-                    }
+                    if set.contains(&pos) { if keep_layout { rebuilt.push('█'); } } else { rebuilt.push(ch); }
                     pos += 1;
                 }
                 r.text = rebuilt;
@@ -397,15 +408,19 @@ pub fn burn_redactions_permanent(
     for (bi, r_idx, c_idx) in mask_cells {
         if let Some(crate::model::DocBlock::Table(tb)) = doc.blocks.get_mut(bi) {
             if let Some(cell) = tb.rows.get_mut(r_idx).and_then(|r| r.get_mut(c_idx)) {
-                if keep_layout {
-                    let len = cell.chars().count().max(1);
-                    *cell = "█".repeat(len);
-                } else {
-                    cell.clear();
-                }
+                if keep_layout { *cell = "█".repeat(cell.chars().count().max(1)); } else { cell.clear(); }
             }
         }
     }
+    doc.pdf_lines.retain(|ln| {
+        !doc.redactions.iter().any(|&(rsi, rx, ry, rw, rh)| {
+            ln.page == rsi
+                && ln.x0_mm.min(ln.x1_mm) <= rx + rw
+                && ln.x0_mm.max(ln.x1_mm) >= rx
+                && ln.y0_mm.min(ln.y1_mm) <= ry + rh
+                && ln.y0_mm.max(ln.y1_mm) >= ry
+        })
+    });
     for &(rsi, rx, ry, rw, rh) in &doc.redactions {
         for blk in &mut doc.blocks {
             if let crate::model::DocBlock::Img(im) = blk {
@@ -421,43 +436,14 @@ pub fn burn_redactions_permanent(
                 let py1 = ((iy1 / im.h_mm) * im.height_px as f32).ceil().min(im.height_px as f32) as usize;
                 let mut raw = (*im.rgba).clone();
                 let mut orig = (*im.orig_rgba).clone();
-                for py in py0..py1 {
-                    for px in px0..px1 {
-                        let idx = (py * im.width_px + px) * 4;
-                        if let Some(s) = raw.get_mut(idx..idx + 4) { s.copy_from_slice(&[15, 15, 18, 255]); }
-                        if let Some(s) = orig.get_mut(idx..idx + 4) { s.copy_from_slice(&[15, 15, 18, 255]); }
-                    }
-                }
+                for py in py0..py1 { for px in px0..px1 {
+                    let idx = (py * im.width_px + px) * 4;
+                    if let Some(s) = raw.get_mut(idx..idx + 4) { s.copy_from_slice(&[15u8, 15, 18, 255]); }
+                    if let Some(s) = orig.get_mut(idx..idx + 4) { s.copy_from_slice(&[15u8, 15, 18, 255]); }
+                } }
                 im.id = next_image_id();
                 im.rgba = Arc::new(raw);
                 im.orig_rgba = Arc::new(orig);
-            }
-        }
-    }
-    for ul in &mut doc.pdf_underlays {
-        for &(rpg, rx, ry, rw, rh) in &doc.redactions {
-            if rpg == ul.page {
-                let mut buf = (*ul.rgba).clone();
-                let x0 = ((rx - ul.x_mm) / ul.w_mm * ul.width_px as f32).floor().max(0.0) as usize;
-                let y0 = ((ry - ul.y_mm) / ul.h_mm * ul.height_px as f32).floor().max(0.0) as usize;
-                let x1 = ((rx + rw - ul.x_mm) / ul.w_mm * ul.width_px as f32).ceil().min(ul.width_px as f32) as usize;
-                let y1 = ((ry + rh - ul.y_mm) / ul.h_mm * ul.height_px as f32).ceil().min(ul.height_px as f32) as usize;
-                for py in y0..y1 {
-                    for px in x0..x1 {
-                        let idx = (py * ul.width_px + px) * 4;
-                        if idx + 3 < buf.len() { buf[idx] = 0; buf[idx+1] = 0; buf[idx+2] = 0; buf[idx+3] = 255; }
-                    }
-                }
-                ul.rgba = std::sync::Arc::new(buf.clone());
-                ul.orig_rgba = std::sync::Arc::new(buf);
-                ul.id = next_image_id();
-            }
-        }
-    }
-    for (_, bx) in &mut doc.fixed_pdf_boxes {
-        if let BoxContent::Text { block_idx, ref mut text, .. } = bx.content {
-            if let Some(crate::model::DocBlock::Para(p)) = doc.blocks.get(block_idx) {
-                *text = p.runs.iter().map(|r| r.text.as_str()).collect();
             }
         }
     }
@@ -469,17 +455,11 @@ pub fn burn_redactions_permanent(
 }
 
 pub fn downsample_image_dpi(im: &mut ImageBlock, target_dpi: f32) -> bool {
-    if im.w_mm <= 1.0 || im.h_mm <= 1.0 || im.width_px == 0 || im.height_px == 0 {
-        return false;
-    }
+    if im.w_mm <= 1.0 || im.h_mm <= 1.0 || im.width_px == 0 || im.height_px == 0 { return false; }
     let nw = ((im.w_mm / 25.4) * target_dpi).round().max(16.0) as usize;
     let nh = ((im.h_mm / 25.4) * target_dpi).round().max(16.0) as usize;
-    if nw >= im.width_px && nh >= im.height_px {
-        return false;
-    }
-    let Some(buf) = RgbaImage::from_raw(im.width_px as u32, im.height_px as u32, (*im.orig_rgba).clone()) else {
-        return false;
-    };
+    if nw >= im.width_px && nh >= im.height_px { return false; }
+    let Some(buf) = RgbaImage::from_raw(im.width_px as u32, im.height_px as u32, (*im.orig_rgba).clone()) else { return false; };
     let resized = imageops::resize(&buf, nw as u32, nh as u32, imageops::FilterType::CatmullRom);
     im.width_px = nw;
     im.height_px = nh;

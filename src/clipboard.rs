@@ -1,5 +1,6 @@
-﻿use crate::model::{
-    next_image_id, BlockRole, DocBlock, DocumentState, ImageBlock, Paragraph, TextAlign, TextRun,
+use crate::model::{
+    next_image_id, BlockRole, DocBlock, DocumentState, ImageBlock, ImageLayer, Paragraph,
+    TextAlign, TextRun,
 };
 use std::sync::Arc;
 
@@ -14,6 +15,9 @@ fn norm_runs(p: &mut Paragraph) {
                 && prev.italic == r.italic
                 && (prev.font_size_pt - r.font_size_pt).abs() < 0.01
                 && prev.font_name == r.font_name
+                && prev.orig_font_name == r.orig_font_name
+                && prev.color == r.color
+                && prev.hidden_layer == r.hidden_layer
             {
                 prev.text.push_str(&r.text);
                 continue;
@@ -22,17 +26,10 @@ fn norm_runs(p: &mut Paragraph) {
         out.push(r);
     }
     if out.is_empty() {
-        out.push(TextRun {
-            text: String::new(),
-            bold: false,
-            italic: false,
-            font_size_pt: 14.0,
-            font_name: "PT Astra Serif".into(),
-        });
+        out.push(TextRun::default_plain(String::new()));
     }
     p.runs = out;
 }
-
 pub fn selection_bounds(doc: &DocumentState) -> Option<((usize, usize), (usize, usize))> {
     let a = doc.anchor?;
     let b = (doc.cursor_block, doc.cursor_char);
@@ -44,6 +41,7 @@ pub fn selection_bounds(doc: &DocumentState) -> Option<((usize, usize), (usize, 
         Some((b, a))
     }
 }
+
 pub fn has_selection(doc: &DocumentState) -> bool {
     selection_bounds(doc).is_some()
 }
@@ -71,7 +69,6 @@ pub fn selection_for_block(doc: &DocumentState, idx: usize) -> Option<(usize, us
         None
     }
 }
-
 fn insert_single_line(doc: &mut DocumentState, line: &str) {
     if line.is_empty() {
         return;
@@ -81,13 +78,7 @@ fn insert_single_line(doc: &mut DocumentState, line: &str) {
         return;
     };
     if p.runs.is_empty() {
-        p.runs.push(TextRun {
-            text: String::new(),
-            bold: false,
-            italic: false,
-            font_size_pt: 14.0,
-            font_name: "PT Astra Serif".into(),
-        });
+        p.runs.push(TextRun::default_plain(String::new()));
     }
     let (mut rem, mut ins) = (doc.cursor_char, false);
     for r in &mut p.runs {
@@ -114,7 +105,6 @@ fn insert_single_line(doc: &mut DocumentState, line: &str) {
     }
     norm_runs(p);
 }
-
 pub fn insert_text(doc: &mut DocumentState, t: &str) {
     if t.is_empty() {
         return;
@@ -127,6 +117,7 @@ pub fn insert_text(doc: &mut DocumentState, t: &str) {
         insert_single_line(doc, part);
     }
 }
+
 fn split_paragraph_inner(doc: &mut DocumentState) {
     doc.ensure_text_cursor();
     let idx = doc.cursor_block;
@@ -161,7 +152,10 @@ fn split_paragraph_inner(doc: &mut DocumentState) {
         runs: right_runs,
         align: TextAlign::Left,
         role: BlockRole::Body,
-        first_line_mm: 0.0, left_indent_mm: 0.0, pos_mm: None,
+        first_line_mm: 0.0,
+        left_indent_mm: 0.0,
+        pos_mm: None,
+        page: 0,
     };
     norm_runs(&mut np);
     doc.blocks.insert(idx + 1, DocBlock::Para(np));
@@ -169,13 +163,13 @@ fn split_paragraph_inner(doc: &mut DocumentState) {
     doc.cursor_char = 0;
     doc.anchor = None;
 }
-
 pub fn split_paragraph_on_enter(doc: &mut DocumentState) {
     doc.ensure_text_cursor();
     doc.push_undo();
     delete_selection(doc);
     split_paragraph_inner(doc);
 }
+
 pub fn backspace_action(doc: &mut DocumentState) {
     doc.ensure_text_cursor();
     doc.push_undo();
@@ -216,7 +210,6 @@ pub fn backspace_action(doc: &mut DocumentState) {
     doc.cursor_char = plen;
     doc.anchor = None;
 }
-
 pub fn delete_selection(doc: &mut DocumentState) {
     let Some(((b0, c0), (b1, c1))) = selection_bounds(doc) else {
         doc.anchor = None;
@@ -228,13 +221,7 @@ pub fn delete_selection(doc: &mut DocumentState) {
     }
     let b1 = b1.min(doc.blocks.len() - 1);
     let (mut left_runs, mut right_runs) = (Vec::new(), Vec::new());
-    let mut fallback = TextRun {
-        text: String::new(),
-        bold: false,
-        italic: false,
-        font_size_pt: 14.0,
-        font_name: "PT Astra Serif".into(),
-    };
+    let mut fallback = TextRun::default_plain(String::new());
     if let Some(DocBlock::Para(p0)) = doc.blocks.get(b0) {
         if let Some(r0) = p0.runs.first() {
             fallback = r0.clone();
@@ -330,32 +317,44 @@ pub fn paste_clipboard(doc: &mut DocumentState) {
             h_mm,
             width_px: w,
             height_px: h,
-            rgba: Arc::new(im.bytes.clone().into_owned()), orig_rgba: Arc::new(im.bytes.into_owned()),
-is_stamp: false, brightness: 0.0, contrast: 1.0, opacity: 1.0, tint_blue: false,
+            rgba: Arc::new(im.bytes.clone().into_owned()),
+            orig_rgba: Arc::new(im.bytes.into_owned()),
+            layer: ImageLayer::InlineFlow,
+            brightness: 0.0,
+            contrast: 1.0,
+            opacity: 1.0,
+            tint_blue: false,
         }));
     }
 }
-
 fn apply_run_style(
     r: &mut TextRun,
     font: &Option<String>,
     pt: Option<f32>,
     toggle_bold: bool,
     toggle_italic: bool,
+    new_color: Option<Option<[u8; 3]>>,
 ) {
-    if let Some(ref f) = font { r.font_name = f.clone(); }
+    
+    if let Some(ref f) = font {
+        r.font_name = f.clone();
+        r.orig_font_name = None;
+    }
     if let Some(sz) = pt { r.font_size_pt = sz; }
     if toggle_bold { r.bold = !r.bold; }
     if toggle_italic { r.italic = !r.italic; }
+    if let Some(col) = new_color { r.color = col; }
 }
 
-pub fn style_selection(
+pub fn style_selection_ex(
     doc: &mut DocumentState,
     font: Option<String>,
     pt: Option<f32>,
     toggle_bold: bool,
     toggle_italic: bool,
+    new_color: Option<Option<[u8; 3]>>,
 ) {
+    if has_selection(doc) { unlock_pdf_to_flow(doc); }
     let Some(((b0, c0), (b1, c1))) = selection_bounds(doc) else {
         if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(doc.cursor_block) {
             let (mut out, mut pos, mut done) = (Vec::new(), 0usize, false);
@@ -364,19 +363,13 @@ pub fn style_selection(
                 if !done && doc.cursor_char >= pos && doc.cursor_char <= pos + len {
                     let cut = doc.cursor_char - pos;
                     let ch: Vec<char> = r.text.chars().collect();
-                    if cut > 0 {
-                        out.push(TextRun { text: ch.iter().take(cut).collect(), ..r.clone() });
-                    }
+                    if cut > 0 { out.push(TextRun { text: ch.iter().take(cut).collect(), ..r.clone() }); }
                     let mut mid = TextRun { text: String::new(), ..r.clone() };
-                    apply_run_style(&mut mid, &font, pt, toggle_bold, toggle_italic);
+                    apply_run_style(&mut mid, &font, pt, toggle_bold, toggle_italic, new_color);
                     out.push(mid);
-                    if cut < len {
-                        out.push(TextRun { text: ch.iter().skip(cut).collect(), ..r.clone() });
-                    }
+                    if cut < len { out.push(TextRun { text: ch.iter().skip(cut).collect(), ..r.clone() }); }
                     done = true;
-                } else {
-                    out.push(r.clone());
-                }
+                } else { out.push(r.clone()); }
                 pos += len;
             }
             if done { p.runs = out; }
@@ -387,10 +380,7 @@ pub fn style_selection(
     for idx in b0..=b1 {
         let Some(DocBlock::Para(p)) = doc.blocks.get_mut(idx) else { continue; };
         let tot: usize = p.runs.iter().map(|r| r.text.chars().count()).sum();
-        let (s0, s1) = (
-            if idx == b0 { c0.min(tot) } else { 0 },
-            if idx == b1 { c1.min(tot) } else { tot },
-        );
+        let (s0, s1) = (if idx == b0 { c0.min(tot) } else { 0 }, if idx == b1 { c1.min(tot) } else { tot });
         if s0 >= s1 { continue; }
         let (mut out, mut pos) = (Vec::new(), 0usize);
         for r in &p.runs {
@@ -403,7 +393,7 @@ pub fn style_selection(
             if a > 0 { out.push(TextRun { text: ch.iter().take(a).collect(), ..r.clone() }); }
             if a < b {
                 let mut st = TextRun { text: ch.iter().skip(a).take(b - a).collect(), ..r.clone() };
-                apply_run_style(&mut st, &font, pt, toggle_bold, toggle_italic);
+                apply_run_style(&mut st, &font, pt, toggle_bold, toggle_italic, new_color);
                 out.push(st);
             }
             if b < len { out.push(TextRun { text: ch.iter().skip(b).collect(), ..r.clone() }); }
@@ -412,12 +402,14 @@ pub fn style_selection(
         norm_runs(p);
     }
 }
+pub fn style_selection(doc: &mut DocumentState, font: Option<String>, pt: Option<f32>, toggle_bold: bool, toggle_italic: bool) {
+    if has_selection(doc) { unlock_pdf_to_flow(doc); }
+style_selection_ex(doc, font, pt, toggle_bold, toggle_italic, None);
+}
 
 pub fn set_role_for_selection(doc: &mut DocumentState, role: BlockRole, align: TextAlign) {
     doc.push_undo();
-    let (b0, b1) = selection_bounds(doc)
-        .map(|((a, _), (b, _))| (a, b))
-        .unwrap_or((doc.cursor_block, doc.cursor_block));
+    let (b0, b1) = selection_bounds(doc).map(|((a, _), (b, _))| (a, b)).unwrap_or((doc.cursor_block, doc.cursor_block));
     for idx in b0..=b1 {
         if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(idx) {
             p.role = role;
@@ -429,14 +421,11 @@ pub fn set_role_for_selection(doc: &mut DocumentState, role: BlockRole, align: T
 }
 
 pub fn set_align_for_selection(doc: &mut DocumentState, align: TextAlign) {
-    doc.push_undo();
-    let (b0, b1) = selection_bounds(doc)
-        .map(|((a, _), (b, _))| (a, b))
-        .unwrap_or((doc.cursor_block, doc.cursor_block));
+    if has_selection(doc) { unlock_pdf_to_flow(doc); }
+doc.push_undo();
+    let (b0, b1) = selection_bounds(doc).map(|((a, _), (b, _))| (a, b)).unwrap_or((doc.cursor_block, doc.cursor_block));
     for idx in b0..=b1 {
-        if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(idx) {
-            p.align = align;
-        }
+        if let Some(DocBlock::Para(p)) = doc.blocks.get_mut(idx) { p.align = align; }
     }
 }
 
@@ -444,53 +433,56 @@ pub fn move_cursor(doc: &mut DocumentState, dx: i32, dy: i32, shift: bool) {
     doc.ensure_text_cursor();
     if shift {
         if doc.anchor.is_none() { doc.anchor = Some((doc.cursor_block, doc.cursor_char)); }
-    } else {
-        doc.anchor = None;
-    }
+    } else { doc.anchor = None; }
     const ROW_STEP: usize = 68;
     if dx < 0 {
-        if doc.cursor_char > 0 {
-            doc.cursor_char -= 1;
-        } else if let Some(p) = (0..doc.cursor_block)
-            .rev()
-            .find(|&i| matches!(doc.blocks.get(i), Some(DocBlock::Para(_))))
-        {
-            doc.cursor_block = p;
-            doc.cursor_char = block_char_len(doc, p);
+        if doc.cursor_char > 0 { doc.cursor_char -= 1; }
+        else if let Some(p) = (0..doc.cursor_block).rev().find(|&i| matches!(doc.blocks.get(i), Some(DocBlock::Para(_)))) {
+            doc.cursor_block = p; doc.cursor_char = block_char_len(doc, p);
         }
     } else if dx > 0 {
         let tot = block_char_len(doc, doc.cursor_block);
-        if doc.cursor_char < tot {
-            doc.cursor_char += 1;
-        } else if let Some(n) = (doc.cursor_block + 1..doc.blocks.len())
-            .find(|&i| matches!(doc.blocks.get(i), Some(DocBlock::Para(_))))
-        {
-            doc.cursor_block = n;
-            doc.cursor_char = 0;
+        if doc.cursor_char < tot { doc.cursor_char += 1; }
+        else if let Some(n) = (doc.cursor_block + 1..doc.blocks.len()).find(|&i| matches!(doc.blocks.get(i), Some(DocBlock::Para(_)))) {
+            doc.cursor_block = n; doc.cursor_char = 0;
         }
     } else if dy < 0 {
-        if doc.cursor_char >= ROW_STEP {
-            doc.cursor_char -= ROW_STEP;
-        } else if let Some(p) = (0..doc.cursor_block)
-            .rev()
-            .find(|&i| matches!(doc.blocks.get(i), Some(DocBlock::Para(_))))
-        {
-            doc.cursor_block = p;
-            doc.cursor_char = doc.cursor_char.min(block_char_len(doc, p));
-        } else {
-            doc.cursor_char = 0;
-        }
+        if doc.cursor_char >= ROW_STEP { doc.cursor_char -= ROW_STEP; }
+        else if let Some(p) = (0..doc.cursor_block).rev().find(|&i| matches!(doc.blocks.get(i), Some(DocBlock::Para(_)))) {
+            doc.cursor_block = p; doc.cursor_char = doc.cursor_char.min(block_char_len(doc, p));
+        } else { doc.cursor_char = 0; }
     } else if dy > 0 {
         let tot = block_char_len(doc, doc.cursor_block);
-        if doc.cursor_char + ROW_STEP <= tot {
-            doc.cursor_char += ROW_STEP;
-        } else if let Some(n) = (doc.cursor_block + 1..doc.blocks.len())
-            .find(|&i| matches!(doc.blocks.get(i), Some(DocBlock::Para(_))))
-        {
-            doc.cursor_block = n;
-            doc.cursor_char = doc.cursor_char.min(block_char_len(doc, n));
-        } else {
-            doc.cursor_char = tot;
+        if doc.cursor_char + ROW_STEP <= tot { doc.cursor_char += ROW_STEP; }
+        else if let Some(n) = (doc.cursor_block + 1..doc.blocks.len()).find(|&i| matches!(doc.blocks.get(i), Some(DocBlock::Para(_)))) {
+            doc.cursor_block = n; doc.cursor_char = doc.cursor_char.min(block_char_len(doc, n));
+        } else { doc.cursor_char = tot; }
+    }
+}
+pub fn unlock_pdf_to_flow(doc: &mut DocumentState) -> bool {
+    let was_fixed = doc.blocks.iter().any(|b| matches!(b, DocBlock::Para(p) if p.pos_mm.is_some()));
+    if !was_fixed {
+        return false;
+    }
+    if doc.geom.margin_left_mm < 5.0 { doc.geom.margin_left_mm = 20.0; }
+    if doc.geom.margin_right_mm < 5.0 { doc.geom.margin_right_mm = 15.0; }
+    if doc.geom.margin_top_mm < 5.0 { doc.geom.margin_top_mm = 15.0; }
+    if doc.geom.margin_bottom_mm < 5.0 { doc.geom.margin_bottom_mm = 15.0; }
+    doc.show_margin_guides = true;
+    doc.pdf_lines.clear();
+    for b in &mut doc.blocks {
+        match b {
+            DocBlock::Para(p) => {
+                p.pos_mm = None;
+                p.page = 0;
+            }
+            DocBlock::Img(im) => {
+                if matches!(im.layer, ImageLayer::Underlay) {
+                    im.layer = ImageLayer::InlineFlow;
+                }
+            }
+            DocBlock::Table(_) => {}
         }
     }
+    true
 }

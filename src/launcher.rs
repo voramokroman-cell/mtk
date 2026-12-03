@@ -1,247 +1,107 @@
-use crate::artist::Artist;
-use crate::gost::{apply_gost, draw_gost_window, GostKind, GostState};
+use crate::artist_v2::{ArtistV2, BASE_ZOOM};
+use crate::docx_io::save_docx;
+use crate::gost::draw_gost_window;
 use crate::home_hub::{draw_home_hub, HubAction};
+use crate::i18n::{strings, Lang};
 use crate::io_guard::{open_any, save_any};
-use crate::io_mtk::decode_zip_image;
-use crate::model::{DocBlock, DocumentState, TableBlock};
-use crate::mtk_layout::{build_mtk_sheets, MtkSheet};
-use crate::panels::{draw_left_pages_panel, draw_right_inspector_panel, PanelCmd, PanelsState};
-use crate::pdf_io::export_sheets_to_pdf;
-use crate::toolbar::{draw_tabs, draw_toolbar, ToolCmd, ToolbarState};
+use crate::io_mtk::{decode_zip_image, save_mtk};
+use crate::model::{DocBlock, DocumentState, ImageLayer};
+use crate::mtk_layout::build_mtk_sheets;
+use crate::panels::{show_left_pages_panel, show_right_inspector_panel, PanelAction};
+use crate::pdf_io::{export_sheets_to_pdf, save_pdf};
+use crate::raster_ops::{
+    apply_image_color_fx, burn_redactions_permanent, export_as_scan_pdf, impose_2up_a5_to_a4,
+    rotate_image_90, strip_stamp_background,
+};
+use crate::toolbar::{draw_tabs, draw_toolbar, ToolbarState};
 use crate::xray::draw_xray_window;
-use eframe::egui::{self, Color32, RichText};
-use std::borrow::Cow;
-use std::path::PathBuf;
-
+use eframe::egui::{self, Color32};
+use std::path::{Path, PathBuf};
 pub struct MtkApp {
-    pub screen_home: bool,
+    pub lang: Lang,
+    pub show_hub: bool,
     pub mode: HubAction,
-    pub docs: Vec<DocumentState>,
+    pub tabs: Vec<DocumentState>,
+    pub artists: Vec<ArtistV2>,
     pub active: usize,
+    pub recent: Vec<PathBuf>,
+    pub status: String,
     pub tb: ToolbarState,
-    pub panels: PanelsState,
-    pub gost: GostState,
-    pub xray_open: bool,
-    pub artist: Artist,
-    pub status_msg: String,
-    pub recent_files: Vec<PathBuf>,
-    pub custom_fonts_count: usize,
 }
+
 impl MtkApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let custom_fonts_count = crate::fonts::install_fonts(&cc.egui_ctx);
-        let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = Color32::from_rgb(245, 247, 250);
-        cc.egui_ctx.set_visuals(visuals);
+    pub fn new(cli_path: Option<PathBuf>) -> Self {
+        let lang = Lang::Ru;
+        let mut recent = Vec::new();
+        let mut tabs = vec![DocumentState::new_notepad()];
+        let artists = vec![ArtistV2::default()];
+        let mut show_hub = true;
+        if let Some(p) = cli_path {
+            if p.exists() {
+                if let Ok(d) = open_any(&p, lang) {
+                    recent.push(p);
+                    tabs[0] = d;
+                    show_hub = false;
+                }
+            }
+        }
         Self {
-            screen_home: true,
+            lang,
+            show_hub,
             mode: HubAction::NewDoc,
-            docs: vec![DocumentState::new_notepad()],
+            tabs,
+            artists,
             active: 0,
+            recent,
+            status: lang.ready().into(),
             tb: ToolbarState::default(),
-            panels: PanelsState::default(),
-            gost: GostState::default(),
-            xray_open: false,
-            artist: Artist::default(),
-            status_msg: "Ready • All fonts embedded in binary".into(),
-            recent_files: Vec::new(),
-            custom_fonts_count,
         }
     }
-
-    fn push_recent(&mut self, path: PathBuf) {
-        self.recent_files.retain(|p| p != &path);
-        self.recent_files.insert(0, path);
-        self.recent_files.truncate(8);
-    }
-
-    fn open_path(&mut self, path: PathBuf) -> bool {
-        match open_any(&path) {
-            Ok(mut d) => {
-                if let Some(n) = path.file_name().and_then(|s| s.to_str()) {
-                    d.title = n.into();
-                }
-                let findings = d.xray.findings_count();
-                self.status_msg = if findings > 0 {
-                    format!(
-                        "Opened: {} • X-Ray: {} hidden properties found",
-                        path.display(),
-                        findings
-                    )
-                } else {
-                    format!("Opened: {} • Document clean", path.display())
-                };
-                self.push_recent(path);
-                self.artist.reset_view();
-                self.docs.push(d);
-                self.active = self.docs.len() - 1;
-                self.screen_home = false;
-                true
-            }
-            Err(e) => {
-                self.status_msg = format!("Ошибка: {e}");
-                false
-            }
-        }
-    }
-    fn open_file_dialog(&mut self) -> bool {
-        if let Some(p) = rfd::FileDialog::new()
-            .add_filter(
-                "Документы и таблицы",
-                &[
-                    "docx", "docm", "doc", "odt", "pdf", "rtf",
-                    "csv", "tsv", "fb2", "epub", "html", "htm", "xml", "json",
-                    "txt", "md", "mtk",
-                ],
-            )
-            .pick_file()
-        {
-            return self.open_path(p);
-        }
-        false
-    }
-
-    fn merge_files_to_pdf(&mut self) -> bool {
-        let Some(files) = rfd::FileDialog::new()
-            .add_filter(
-                "Документы и фото",
-                &["docx", "docm", "doc", "odt", "pdf", "mtk", "txt", "png", "jpg", "jpeg"],
-            )
-            .pick_files()
-        else {
-            return false;
-        };
-        if files.is_empty() {
-            return false;
-        }
-        let m_fn = |ch: char, pt: f32, bold: bool, _: bool, fname: &str| -> f32 {
-            let base = if fname.contains("Mono") { 0.6 } else if ch.is_ascii() { 0.48 } else { 0.54 };
-            pt * 0.3528 * base * if bold { 1.06 } else { 1.0 }
-        };
-        let mut all_sheets: Vec<MtkSheet> = Vec::new();
-        let mut merged_count = 0usize;
-        for f in &files {
-            if let Ok(d) = open_any(f) {
-                let shs = build_mtk_sheets(&d, &m_fn);
-                all_sheets.extend(shs);
-                merged_count += 1;
-            }
-        }
-        if all_sheets.is_empty() {
-            self.status_msg = "Не удалось прочитать выбранные файлы".into();
-            return false;
-        }
-        if let Some(out) = rfd::FileDialog::new()
-            .add_filter("PDF", &["pdf"])
-            .set_file_name("Merged_Document.pdf")
-            .save_file()
-        {
-            match export_sheets_to_pdf(&all_sheets, &out) {
-                Ok(_) => {
-                    self.status_msg = format!(
-                        "Объединено {} файлов ({} стр.) -> {}",
-                        merged_count,
-                        all_sheets.len(),
-                        out.display()
-                    );
-                    return true;
-                }
-                Err(e) => self.status_msg = format!("Ошибка склейки: {e}"),
-            }
-        }
-        false
-    }
-    fn prepare_clean_doc<'a>(&self, doc: &'a DocumentState) -> Cow<'a, DocumentState> {
-        if doc.redactions.is_empty() {
-            return Cow::Borrowed(doc);
-        }
-        let mut clean_clone = doc.clone();
-        let m_fn = |ch: char, pt: f32, bold: bool, _: bool, fname: &str| -> f32 {
-            let base = if fname.contains("Mono") { 0.6 } else if ch.is_ascii() { 0.48 } else { 0.54 };
-            pt * 0.3528 * base * if bold { 1.06 } else { 1.0 }
-        };
-        let sheets = if self.artist.last_sheets.is_empty() {
-            build_mtk_sheets(&clean_clone, &m_fn)
-        } else {
-            self.artist.last_sheets.clone()
-        };
-        crate::raster_ops::burn_redactions_permanent(&mut clean_clone, &sheets, true, true);
-        Cow::Owned(clean_clone)
-    }
-
-    fn save_dialog(&mut self, pdf_only: bool) {
-        let Some(doc) = self.docs.get(self.active) else { return };
-        let doc_to_save = self.prepare_clean_doc(doc);
-        let dlg = if pdf_only {
-            rfd::FileDialog::new()
-                .add_filter("PDF документ", &["pdf"])
-                .set_file_name("Safe_Document.pdf")
-        } else {
-            rfd::FileDialog::new()
-                .add_filter("Word (DOCX)", &["docx"])
-                .add_filter("PDF документ", &["pdf"])
-                .add_filter("Проект (MTK)", &["mtk"])
-                .set_file_name("Safe_Document.docx")
-        };
-        if let Some(p) = dlg.save_file() {
-            match save_any(&doc_to_save, &p) {
-                Ok(_) => self.status_msg = format!("Сохранено: {}", p.display()),
-                Err(e) => self.status_msg = format!("Ошибка сохранения: {e}"),
-            }
-        }
-    }
-
-    fn insert_image_dialog(&mut self) {
+    fn open_file_dialog(&mut self, target_mode: Option<HubAction>) {
         let Some(p) = rfd::FileDialog::new()
-            .add_filter("Картинка / печать", &["png", "jpg", "jpeg"])
+            .add_filter("Documents", &["pdf", "docx", "mtk", "odt", "rtf", "doc", "csv", "tsv", "txt", "md", "fb2", "epub", "html", "xml", "json"])
             .pick_file()
-        else {
-            return;
-        };
-        let Ok(bytes) = std::fs::read(&p) else { return };
-        let Some(doc) = self.docs.get_mut(self.active) else { return };
-        let pg = self.artist.active_page;
-        if let Some(mut blk) = decode_zip_image(&bytes, 45.0, 75.0, 90.0) {
-            if let DocBlock::Img(ref mut im) = blk {
-                im.page = pg;
-            }
-            doc.push_undo();
-            doc.blocks.push(blk);
-            self.artist.selected_img = Some(doc.blocks.len() - 1);
-            self.artist.invalidate_layout();
-            self.status_msg = "Image added and selected. Drag to move or remove background.".into();
-        }
-    }
-    fn quick_print(&mut self) {
-        let Some(doc) = self.docs.get(self.active) else { return };
-        let doc_to_print = self.prepare_clean_doc(doc);
-        let tmp = std::env::temp_dir().join("molotok_print_preview.pdf");
-        if save_any(&doc_to_print, &tmp).is_ok() {
-            #[cfg(target_os = "windows")]
-            {
-                let _ = std::process::Command::new("cmd")
-                    .args(["/C", "start", "", &tmp.to_string_lossy()])
-                    .spawn();
-            }
-            #[cfg(target_os = "macos")]
-            {
-                let _ = std::process::Command::new("open").arg(&tmp).spawn();
-            }
-            #[cfg(target_os = "linux")]
-            {
-                let _ = std::process::Command::new("xdg-open").arg(&tmp).spawn();
-            }
-            self.status_msg = "Opened in system viewer for printing".into();
-        }
+        else { return; };
+        self.open_path(p, target_mode);
     }
 
-    fn mode_label(m: HubAction) -> &'static str {
-        match m {
-            HubAction::NewDoc | HubAction::OpenFile | HubAction::OpenRecent(_) => "Editor",
-            HubAction::NewGost => "Layout Standards",
-            HubAction::ImposeAndMerge => "Merge & Imposition",
-            HubAction::XrayAudit => "X-Ray & Sanitize",
-            HubAction::StampCensorScan => "Stamp, Redact & Scan",
+    fn open_path(&mut self, p: PathBuf, target_mode: Option<HubAction>) {
+        match open_any(&p, self.lang) {
+            Ok(doc) => {
+                if !self.recent.contains(&p) { self.recent.insert(0, p); }
+                self.recent.truncate(8);
+                let mut art = ArtistV2::default();
+                art.mark_dirty();
+                if let Some(m) = target_mode {
+                    self.mode = m;
+                    if matches!(m, HubAction::RedactScan) { art.redact_mode = true; }
+                    if matches!(m, HubAction::Gost) { self.tb.gost_open = true; }
+                }
+                if self.show_hub {
+                    self.tabs[0] = doc;
+                    self.artists[0] = art;
+                    self.active = 0;
+                    self.show_hub = false;
+                } else {
+                    self.tabs.push(doc);
+                    self.artists.push(art);
+                    self.active = self.tabs.len() - 1;
+                }
+                self.status = self.lang.ready().into();
+            }
+            Err(e) => { self.status = format!("Error: {e}"); }
+        }
+    }
+    fn merge_files_dialog(&mut self) {
+        let Some(files) = rfd::FileDialog::new()
+            .add_filter("Documents", &["pdf", "docx", "mtk", "odt", "rtf", "doc", "csv", "txt", "md", "fb2", "epub", "html"])
+            .pick_files()
+        else { return; };
+        if files.is_empty() { return; }
+        let Some(out) = rfd::FileDialog::new().set_file_name("merged.pdf").add_filter("PDF", &["pdf"]).save_file() else { return; };
+        match merge_files_to_pdf(&files, &out, self.lang) {
+            Ok(cnt) => self.status = format!("{} ({cnt})", self.lang.merge_done()),
+            Err(e) => self.status = format!("Merge error: {e}"),
         }
     }
 }
@@ -249,285 +109,258 @@ impl MtkApp {
 impl eframe::App for MtkApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if let Some(f) = dropped.first() {
-            if let Some(p) = &f.path {
-                self.open_path(p.clone());
-            }
+        if let Some(df) = dropped.first() {
+            if let Some(p) = &df.path { self.open_path(p.clone(), None); }
         }
-        if self.screen_home {
-            let has_tabs = !self.docs.is_empty();
-            let mut chosen = None;
+                if self.show_hub {
+            let mut act = HubAction::None;
+            let mut open_rec: Option<PathBuf> = None;
+            let mut toggle_lang = false;
+            let has_open = self.tabs.len() > 1 || self.tabs.first().is_some_and(|d| d.source_path.is_some());
             egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(Color32::from_rgb(245, 247, 250)).inner_margin(0.0))
+                .frame(egui::Frame::new().fill(Color32::from_rgb(248, 250, 252)))
                 .show(ctx, |ui| {
-                    chosen = draw_home_hub(ui, &self.recent_files, has_tabs, self.custom_fonts_count);
+                    act = draw_home_hub(ui, &self.recent, has_open, &mut open_rec, self.lang, &mut toggle_lang);
                 });
-            if let Some((act, back, open_fonts)) = chosen {
-                if open_fonts {
-                    let dir = crate::fonts::custom_fonts_dir();
-                    let _ = std::fs::create_dir_all(&dir);
-                    #[cfg(target_os = "windows")]
-                    { let _ = std::process::Command::new("explorer").arg(&dir).spawn(); }
-                    #[cfg(target_os = "macos")]
-                    { let _ = std::process::Command::new("open").arg(&dir).spawn(); }
-                    #[cfg(target_os = "linux")]
-                    { let _ = std::process::Command::new("xdg-open").arg(&dir).spawn(); }
-                    return;
-                }
-                if back {
-                    self.screen_home = false;
-                    return;
-                }
-                self.mode = act;
-                self.artist.reset_view();
-                match act {
-                    HubAction::NewDoc => {
-                        self.docs.push(DocumentState::new_notepad());
-                        self.active = self.docs.len() - 1;
-                        self.screen_home = false;
-                    }
-                    HubAction::OpenFile => { self.open_file_dialog(); }
-                    HubAction::NewGost => {
-                        let mut d = DocumentState::new_notepad();
-                        apply_gost(&mut d, GostKind::R7097);
-                        self.docs.push(d);
-                        self.active = self.docs.len() - 1;
-                        self.gost.open = true;
-                        self.screen_home = false;
-                    }
-                    HubAction::ImposeAndMerge => { self.merge_files_to_pdf(); }
-                    HubAction::XrayAudit => {
-                        if self.open_file_dialog() { self.xray_open = true; }
-                    }
-                    HubAction::StampCensorScan => { self.open_file_dialog(); }
-                    HubAction::OpenRecent(idx) => {
-                        if let Some(p) = self.recent_files.get(idx).cloned() {
-                            self.open_path(p);
-                        }
-                    }
-                }
+            if toggle_lang { self.lang = if self.lang == Lang::Ru { Lang::En } else { Lang::Ru }; }
+            if let Some(rp) = open_rec {
+                self.open_path(rp, None);
+                return;
             }
+                       match act {
+                HubAction::None => {}
+                HubAction::NewDoc => {
+                    self.tabs[0] = DocumentState::new_notepad();
+                    self.artists[0] = ArtistV2::default();
+                    self.active = 0;
+                    self.mode = HubAction::NewDoc;
+                    self.show_hub = false;
+                }
+                HubAction::OpenDoc => self.open_file_dialog(Some(HubAction::NewDoc)),
+                HubAction::RedactScan => self.open_file_dialog(Some(HubAction::RedactScan)),
+                HubAction::Gost => self.open_file_dialog(Some(HubAction::Gost)),
+                HubAction::Xray => {
+                    self.open_file_dialog(Some(HubAction::NewDoc));
+                    if !self.show_hub { self.tb.xray_open = true; }
+                }
+                HubAction::Merge => self.merge_files_dialog(),
+                HubAction::BackToEditor => { self.show_hub = false; }
+            }
+
             return;
         }
-        if self.docs.is_empty() {
-            self.docs.push(DocumentState::new_notepad());
-            self.active = 0;
+
+        let (mut new_tab, mut close_tab, mut go_home, mut toggle_lang) = (false, None, false, false);
+        egui::TopBottomPanel::top("mtk_tabs_bar").show(ctx, |ui| {
+            draw_tabs(ui, &self.tabs, &mut self.active, &mut new_tab, &mut close_tab, &mut go_home, &mut self.mode, self.lang, &mut toggle_lang);
+        });
+        if toggle_lang { self.lang = if self.lang == Lang::Ru { Lang::En } else { Lang::Ru }; }
+        if go_home { self.show_hub = true; return; }
+        if let Some(ci) = close_tab {
+            if self.tabs.len() > 1 && ci < self.tabs.len() {
+                self.tabs.remove(ci);
+                self.artists.remove(ci);
+                self.active = self.active.min(self.tabs.len().saturating_sub(1));
+            }
         }
-        let titles: Vec<String> = self.docs.iter().map(|d| d.title.clone()).collect();
-        match draw_tabs(ctx, &titles, self.active) {
-            ToolCmd::GoHome => { self.screen_home = true; return; }
-            ToolCmd::SwitchTab(i) => { self.active = i; self.artist.reset_view(); }
-            ToolCmd::CloseTab(i) => {
-                if self.docs.len() > 1 {
-                    self.docs.remove(i);
-                    self.active = self.active.min(self.docs.len() - 1);
-                    self.artist.reset_view();
-                }
-            }
-            ToolCmd::NewDoc => {
-                self.docs.push(DocumentState::new_notepad());
-                self.active = self.docs.len() - 1;
-                self.artist.reset_view();
-            }
-            _ => {}
+        if new_tab {
+            self.tabs.push(DocumentState::new_notepad());
+            self.artists.push(ArtistV2::default());
+            self.active = self.tabs.len() - 1;
         }
 
-        let undo_before = self.docs[self.active].undo_stack.len();
-        let cmd = draw_toolbar(
-            ctx,
-            self.mode,
-            &mut self.docs[self.active],
-            &mut self.tb,
-            self.gost.kind,
-            self.artist.active_page,
-        );
-        if self.docs[self.active].undo_stack.len() != undo_before || !matches!(cmd, ToolCmd::None) {
-            self.artist.invalidate_layout();
+        let tr = strings(self.lang);
+        let idx = self.active.min(self.tabs.len().saturating_sub(1));
+        let mut t_act = Default::default();
+        egui::TopBottomPanel::top("mtk_toolbar_panel").show(ctx, |ui| {
+            t_act = draw_toolbar(ui, self.mode, &mut self.tb, &mut self.tabs[idx], &mut self.artists[idx].redact_mode, self.lang);
+        });
+        if t_act.toggle_lang { self.lang = if self.lang == Lang::Ru { Lang::En } else { Lang::Ru }; }
+        if t_act.open_clicked { self.open_file_dialog(None); }
+        let idx = self.active.min(self.tabs.len().saturating_sub(1));
+        if t_act.save_clicked {
+            if let Some(p) = rfd::FileDialog::new().set_file_name("document.pdf").add_filter("PDF", &["pdf"]).add_filter("DOCX", &["docx"]).add_filter("MTK", &["mtk"]).save_file() {
+                self.status = match save_any(&self.tabs[idx], &p) { Ok(()) => self.lang.saved_ok().into(), Err(e) => format!("Error: {e}") };
+            }
         }
-        if !matches!(cmd, ToolCmd::None) {
-            self.artist.drag_img = None;
-            self.artist.drag_margin = None;
+        if t_act.clear_clicked {
+            self.tabs[idx].push_undo();
+            self.tabs[idx] = DocumentState::new_notepad();
+            self.artists[idx].mark_dirty();
         }
-
-        match cmd {
-            ToolCmd::Open => { self.open_file_dialog(); }
-            ToolCmd::SaveAs => self.save_dialog(false),
-            ToolCmd::ExportPdf => self.save_dialog(true),
-            ToolCmd::QuickPrint => self.quick_print(),
-            ToolCmd::AddImage => self.insert_image_dialog(),
-            ToolCmd::MergePdf => { self.merge_files_to_pdf(); }
-            ToolCmd::ToggleXray => self.xray_open = !self.xray_open,
-            ToolCmd::ToggleGost => self.gost.open = !self.gost.open,
-            ToolCmd::CloseDoc => {
-                self.docs[self.active] = DocumentState::new_notepad();
-                self.artist.reset_view();
-                self.status_msg = "Document closed • Blank sheet opened".into();
-            }
-            ToolCmd::InsertTable => {
-                let d = &mut self.docs[self.active];
-                d.push_undo();
-                let (r, c) = (self.tb.tbl_rows, self.tb.tbl_cols);
-                let cw = (d.geom.width_mm - d.geom.margin_left_mm - d.geom.margin_right_mm) / c.max(1) as f32;
-                d.blocks.push(DocBlock::Table(TableBlock {
-                    rows: vec![vec![String::new(); c]; r],
-                    col_widths_mm: vec![cw; c],
-                    borders: self.tb.tbl_borders,
-                }));
-                self.artist.invalidate_layout();
-            }
-            ToolCmd::StripStampBg => {
-                let d = &mut self.docs[self.active];
-                let tid = self.artist.selected_img.or_else(|| d.blocks.iter().rposition(|b| matches!(b, DocBlock::Img(_))));
-                if let Some(bi) = tid {
-                    d.push_undo();
-                    if let Some(DocBlock::Img(im)) = d.blocks.get_mut(bi) {
-                        crate::raster_ops::strip_stamp_background(im);
-                        self.artist.selected_img = Some(bi);
-                        self.artist.invalidate_layout();
-                        self.status_msg = "Stamp background removed (transparent)".into();
-                    }
-                } else {
-                    self.status_msg = "Add or select a stamp image first".into();
-                }
-            }
-            ToolCmd::RotateSelectedImg => {
-                let d = &mut self.docs[self.active];
-                let tid = self.artist.selected_img.or_else(|| d.blocks.iter().rposition(|b| matches!(b, DocBlock::Img(_))));
-                if let Some(bi) = tid {
-                    d.push_undo();
-                    if let Some(DocBlock::Img(im)) = d.blocks.get_mut(bi) {
-                        crate::raster_ops::rotate_image_90(im);
-                        self.artist.selected_img = Some(bi);
-                        self.artist.invalidate_layout();
-                        self.status_msg = "Image rotated 90 deg".into();
-                    }
-                } else {
-                    self.status_msg = "Select an image or scan to rotate".into();
-                }
-            }
-            ToolCmd::ClearRedactions => {
-                if let Some(d) = self.docs.get_mut(self.active) {
-                    d.push_undo();
-                    d.redactions.clear();
-                }
-                self.status_msg = "All redaction boxes cleared".into();
-            }
-            ToolCmd::BurnRedactionsKeep | ToolCmd::BurnRedactionsCut => {
-                let keep = matches!(cmd, ToolCmd::BurnRedactionsKeep);
-                if let Some(doc) = self.docs.get_mut(self.active) {
-                    let sheets = self.artist.ensure_sheets(ctx, doc).to_vec();
-                    crate::raster_ops::burn_redactions_permanent(doc, &sheets, keep, true);
-                    self.artist.invalidate_layout();
-                    self.status_msg = "Data permanently purged • Undo history cleared".into();
-                }
-            }
-            ToolCmd::ExportScanPdf => {
-                if let Some(doc) = self.docs.get(self.active) {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("PDF скан", &["pdf"]).set_file_name("Scanned_Document.pdf").save_file() {
-                        let sheets = self.artist.ensure_sheets(ctx, doc);
-                        match crate::raster_ops::export_as_scan_pdf(sheets, &doc.redactions, true, &p) {
-                            Ok(_) => self.status_msg = format!("Сохранено «Как скан»: {}", p.display()),
-                            Err(e) => self.status_msg = format!("Ошибка экспорта скана: {e}"),
+        if t_act.img_clicked || t_act.stamp_clicked {
+            if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "webp"]).pick_file() {
+                if let Ok(bytes) = std::fs::read(&p) {
+                    if let Some(DocBlock::Img(mut ib)) = decode_zip_image(&bytes, 35.0, 60.0, 140.0) {
+                        ib.page = self.artists[idx].current_page;
+                        if t_act.stamp_clicked {
+                            ib.layer = ImageLayer::OverlayStamp;
+                            strip_stamp_background(&mut ib);
+                            apply_image_color_fx(&mut ib);
                         }
+                        self.tabs[idx].push_undo();
+                        self.tabs[idx].blocks.push(DocBlock::Img(ib));
+                        self.artists[idx].selected_img = Some(self.tabs[idx].blocks.len() - 1);
+                        self.artists[idx].mark_dirty();
                     }
                 }
             }
-            ToolCmd::ImposeA5ToA4 => {
-                if let Some(doc) = self.docs.get(self.active) {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("PDF А4 (2×А5)", &["pdf"]).set_file_name("Imposed_2xA5_A4.pdf").save_file() {
-                        let sheets = self.artist.ensure_sheets(ctx, doc);
-                        let imposed = crate::raster_ops::impose_2up_a5_to_a4(sheets);
-                        match export_sheets_to_pdf(&imposed, &p) {
-                            Ok(_) => self.status_msg = format!("Спуск полос 2×А5 -> А4 сохранён: {}", p.display()),
-                            Err(e) => self.status_msg = format!("Ошибка спуска полос: {e}"),
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
-        if let Some(d) = self.docs.get_mut(self.active) {
-            let undo_gost = d.undo_stack.len();
-            draw_gost_window(ctx, d, &mut self.gost);
-            if d.undo_stack.len() != undo_gost {
-                self.artist.invalidate_layout();
+                if t_act.wand_clicked {
+            if let Some(bi) = self.artists[idx].selected_img {
+                if matches!(self.tabs[idx].blocks.get(bi), Some(DocBlock::Img(_))) {
+                    self.tabs[idx].push_undo();
+                    if let Some(DocBlock::Img(im)) = self.tabs[idx].blocks.get_mut(bi) {
+                        strip_stamp_background(im);
+                    }
+                    self.artists[idx].mark_dirty();
+                }
             }
-            draw_xray_window(ctx, d, &mut self.xray_open, &mut self.status_msg);
+        }
+        if t_act.rotate_clicked {
+            if let Some(bi) = self.artists[idx].selected_img {
+                if matches!(self.tabs[idx].blocks.get(bi), Some(DocBlock::Img(_))) {
+                    self.tabs[idx].push_undo();
+                    if let Some(DocBlock::Img(im)) = self.tabs[idx].blocks.get_mut(bi) {
+                        rotate_image_90(im);
+                    }
+                    self.artists[idx].mark_dirty();
+                }
+            }
         }
 
-        let mode_title = Self::mode_label(self.mode);
-        egui::TopBottomPanel::bottom("mtk_status").show(ctx, |ui| {
+        if t_act.burn_keep || t_act.burn_cut {
+            let sh = self.artists[idx].to_mtk_sheets(ctx, &self.tabs[idx]);
+            burn_redactions_permanent(&mut self.tabs[idx], &sh, t_act.burn_keep, true);
+            self.artists[idx].mark_dirty();
+            self.status = self.lang.burn_done().into();
+        }
+        if t_act.clear_redactions {
+            self.tabs[idx].push_undo();
+            self.tabs[idx].redactions.clear();
+        }
+        if t_act.scan_pdf_clicked {
+            if let Some(p) = rfd::FileDialog::new().set_file_name("scan.pdf").add_filter("PDF", &["pdf"]).save_file() {
+                let sh = self.artists[idx].to_mtk_sheets(ctx, &self.tabs[idx]);
+                self.status = match export_as_scan_pdf(&sh, &self.tabs[idx].redactions, true, &p) { Ok(()) => self.lang.saved_ok().into(), Err(e) => format!("Error: {e}") };
+            }
+        }
+        if t_act.merge_clicked { self.merge_files_dialog(); }
+        if t_act.impose_clicked {
+            if let Some(p) = rfd::FileDialog::new().set_file_name("2up_a4.pdf").add_filter("PDF", &["pdf"]).save_file() {
+                let sh = impose_2up_a5_to_a4(&self.artists[idx].to_mtk_sheets(ctx, &self.tabs[idx]));
+                self.status = match export_sheets_to_pdf(&sh, &p) { Ok(()) => self.lang.saved_ok().into(), Err(e) => format!("Error: {e}") };
+            }
+        }
+        if t_act.print_clicked {
+            let tmp = std::env::temp_dir().join("mtk_quick_print.pdf");
+            if save_pdf(&self.tabs[idx], &tmp).is_ok() { open_in_os(&tmp); }
+        }
+        if t_act.layout_dirty { self.artists[idx].mark_dirty(); }
+        let l_act = show_left_pages_panel(ctx, &self.tabs[idx], &mut self.artists[idx], self.lang, &tr);
+        let r_act = show_right_inspector_panel(ctx, &mut self.tabs[idx], &mut self.artists[idx], self.lang, &tr);
+        for act in [l_act, r_act] {
+            match act {
+                PanelAction::None => {}
+                PanelAction::DeletePage(pi) => {
+                    self.tabs[idx].push_undo();
+                    self.tabs[idx].blocks.retain(|b| match b { DocBlock::Img(im) => im.page != pi, DocBlock::Para(p) if p.pos_mm.is_some() => p.page != pi, _ => true });
+                    self.tabs[idx].pdf_lines.retain(|ln| ln.page != pi);
+                    self.artists[idx].mark_dirty();
+                }
+                PanelAction::ToggleLandscape(pi) => {
+                    self.tabs[idx].push_undo();
+                    if let Some(pos) = self.tabs[idx].landscape_pages.iter().position(|&x| x == pi) { self.tabs[idx].landscape_pages.remove(pos); }
+                    else { self.tabs[idx].landscape_pages.push(pi); }
+                    self.artists[idx].mark_dirty();
+                }
+                PanelAction::PageBreakAtCursor => {
+                    self.tabs[idx].push_undo();
+                    let (cb, cc) = (self.tabs[idx].cursor_block, self.tabs[idx].cursor_char);
+                    self.tabs[idx].page_breaks.push((cb, cc));
+                    self.artists[idx].mark_dirty();
+                }
+                PanelAction::SaveAsPdf => {
+                    if let Some(p) = rfd::FileDialog::new().set_file_name("export.pdf").add_filter("PDF", &["pdf"]).save_file() {
+                        self.status = match save_pdf(&self.tabs[idx], &p) { Ok(()) => self.lang.saved_ok().into(), Err(e) => format!("Error: {e}") };
+                    }
+                }
+                PanelAction::ExportScan(look) => {
+                    if let Some(p) = rfd::FileDialog::new().set_file_name("scan.pdf").add_filter("PDF", &["pdf"]).save_file() {
+                        let sh = self.artists[idx].to_mtk_sheets(ctx, &self.tabs[idx]);
+                        self.status = match export_as_scan_pdf(&sh, &self.tabs[idx].redactions, look, &p) { Ok(()) => self.lang.saved_ok().into(), Err(e) => format!("Error: {e}") };
+                    }
+                }
+                PanelAction::SaveAsDocx => {
+                    if let Some(p) = rfd::FileDialog::new().set_file_name("export.docx").add_filter("DOCX", &["docx"]).save_file() {
+                        self.status = match save_docx(&self.tabs[idx], &p) { Ok(()) => self.lang.saved_ok().into(), Err(e) => format!("Error: {e}") };
+                    }
+                }
+                PanelAction::SaveAsMtk => {
+                    if let Some(p) = rfd::FileDialog::new().set_file_name("project.mtk").add_filter("MTK", &["mtk"]).save_file() {
+                        self.status = match save_mtk(&self.tabs[idx], &p) { Ok(()) => self.lang.saved_ok().into(), Err(e) => format!("Error: {e}") };
+                    }
+                }
+                PanelAction::OpenGostWindow => self.tb.gost_open = true,
+                PanelAction::OpenXrayWindow => self.tb.xray_open = true,
+                PanelAction::SaveImposed2Up(sheets) => {
+                    if let Some(p) = rfd::FileDialog::new().set_file_name("2up_a4.pdf").add_filter("PDF", &["pdf"]).save_file() {
+                        self.status = match export_sheets_to_pdf(&sheets, &p) { Ok(()) => self.lang.saved_ok().into(), Err(e) => format!("Error: {e}") };
+                    }
+                }
+            }
+        }
+
+        egui::TopBottomPanel::bottom("mtk_status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Mode: {mode_title}")).strong());
-                ui.separator();
-                if let Some(d) = self.docs.get(self.active) {
-                    let w: usize = d.blocks.iter().map(|b| match b {
-                        DocBlock::Para(p) => p.runs.iter().map(|r| r.text.split_whitespace().count()).sum(),
-                        DocBlock::Table(tb) => tb.rows.iter().flat_map(|row| row.iter()).map(|c| c.split_whitespace().count()).sum(),
-                        DocBlock::Img(_) => 0,
-                    }).sum();
-                    ui.label(format!(
-                        "Page: {} • Words: {w} • Size: {} mm",
-                        self.artist.active_page + 1,
-                        d.geom.format_label()
-                    ));
-                    let xc = d.xray.findings_count();
-                    if xc > 0 {
-                        ui.separator();
-                        if ui.link(RichText::new(format!("X-Ray: {xc}")).color(Color32::from_rgb(190, 95, 10))).clicked() {
-                            self.xray_open = true;
-                        }
+                ui.label(&self.status);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(format!("{}% | {} {} / {}", (self.artists[idx].zoom / BASE_ZOOM * 100.0).round(), self.lang.page_word(), self.artists[idx].current_page + 1, self.artists[idx].sheets.len().max(1)));
+                    if ui.button(self.lang.quick_print()).clicked() {
+                        let tmp = std::env::temp_dir().join("mtk_quick_print.pdf");
+                        if save_pdf(&self.tabs[idx], &tmp).is_ok() { open_in_os(&tmp); }
                     }
-                }
-                ui.separator();
-                ui.label(&self.status_msg);
+                });
             });
         });
 
-        if self.docs.get(self.active).is_some() {
-            let left_cmd = {
-                let act_pg = self.artist.active_page;
-                let sheets_preview = self.artist.ensure_sheets(ctx, &self.docs[self.active]);
-                draw_left_pages_panel(ctx, &mut self.panels, sheets_preview, act_pg)
-            };
-            match left_cmd {
-                PanelCmd::JumpToPage(pg) => {
-                    self.artist.active_page = pg;
-                    self.artist.scroll_to_page = Some(pg);
-                }
-                PanelCmd::AddFileMerge => { self.merge_files_to_pdf(); }
-                PanelCmd::ImposeA5 => {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("PDF А4 (2×А5)", &["pdf"]).set_file_name("Imposed_2xA5_A4.pdf").save_file() {
-                        let sheets = self.artist.ensure_sheets(ctx, &self.docs[self.active]);
-                        let imposed = crate::raster_ops::impose_2up_a5_to_a4(sheets);
-                        if export_sheets_to_pdf(&imposed, &p).is_ok() {
-                            self.status_msg = format!("Спуск 2×А5 -> А4 сохранён: {}", p.display());
-                        }
-                    }
-                }
-                _ => {}
-            }
-            if let Some(d) = self.docs.get_mut(self.active) {
-                let undo_panel = d.undo_stack.len();
-                let pcmd = draw_right_inspector_panel(
-                    ctx,
-                    &mut self.panels,
-                    d,
-                    &mut self.artist.selected_img,
-                    self.artist.active_page,
-                );
-                if d.undo_stack.len() != undo_panel {
-                    self.artist.invalidate_layout();
-                }
-                match pcmd {
-                    PanelCmd::AddStamp => self.insert_image_dialog(),
-                    PanelCmd::OpenXray => self.xray_open = true,
-                    _ => {}
-                }
-            }
-            if let Some(d) = self.docs.get_mut(self.active) {
-                self.artist.draw_canvas(ctx, d, self.tb.redact_mode);
-            }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(Color32::from_rgb(203, 213, 225)))
+            .show(ctx, |ui| { self.artists[idx].show(ui, &mut self.tabs[idx], self.lang); });
+
+        draw_xray_window(ctx, &mut self.tb.xray_open, &mut self.tabs[idx], &mut self.status, self.lang);
+        let mut gost_dirty = false;
+        draw_gost_window(ctx, &mut self.tb.gost_open, &mut self.tb.gost_preset_idx, &mut self.tabs[idx], &mut gost_dirty, &mut self.status, self.lang);
+        if gost_dirty { self.artists[idx].mark_dirty(); }
+    }
+}
+
+fn merge_files_to_pdf(files: &[PathBuf], out: &Path, lang: Lang) -> Result<usize, String> {
+    let m_fn = |ch: char, pt: f32, bold: bool, _: bool, fname: &str| -> f32 {
+        let base = if fname.contains("Mono") { 0.6 } else if ch.is_ascii() { 0.48 } else { 0.54 };
+        pt * 0.3528 * base * if bold { 1.06 } else { 1.0 }
+    };
+    let mut all_sheets = Vec::new();
+    let mut count = 0usize;
+    for f in files {
+        if let Ok(doc) = open_any(f, lang) {
+            all_sheets.extend(build_mtk_sheets(&doc, &m_fn));
+            count += 1;
         }
     }
+    if all_sheets.is_empty() {
+        return Err("No readable pages found".into());
+    }
+    export_sheets_to_pdf(&all_sheets, out)?;
+    Ok(count)
+}
+
+#[allow(unused_variables)]
+fn open_in_os(path: &Path) {
+    #[cfg(target_os = "windows")]
+    { let _ = std::process::Command::new("cmd").args(["/C", "start", "", &path.to_string_lossy()]).spawn(); }
+    #[cfg(target_os = "linux")]
+    { let _ = std::process::Command::new("xdg-open").arg(path).spawn(); }
+    #[cfg(target_os = "macos")]
+    { let _ = std::process::Command::new("open").arg(path).spawn(); }
 }

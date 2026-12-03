@@ -1,211 +1,179 @@
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};use std::path::PathBuf;
+﻿use crate::fonts::{custom_font_count, open_fonts_folder};
+use crate::i18n::Lang;
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Stroke, Vec2};
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HubAction {
+    None,
     NewDoc,
-    OpenFile,
-    NewGost,
-    ImposeAndMerge,
-    XrayAudit,
-    StampCensorScan,
-    OpenRecent(usize),
+    OpenDoc,
+    Gost,
+    Merge,
+    Xray,
+    RedactScan,
+    BackToEditor,
 }
 
-struct TileSpec {
-    act: HubAction,
-    badge: &'static str,
+#[derive(Clone, Copy)]
+enum TileIcon {
+    PlusDoc,
+    FolderOpen,
+    ShieldGost,
+    MergeDocs,
+    XrayScan,
+    StampBurn,
+}
+fn draw_tile(
+    ui: &mut egui::Ui,
+    w: f32,
     accent: Color32,
-    title: &'static str,
-    desc: &'static str,
-}
-const ROW_CREATE: [TileSpec; 3] = [
-    TileSpec {
-        act: HubAction::NewDoc,
-        badge: "DOCX / PDF",
-        accent: Color32::from_rgb(37, 99, 235),
-        title: "New Document",
-        desc: "Blank A4 sheet with live layout, tables, and images",
-    },
-    TileSpec {
-        act: HubAction::OpenFile,
-        badge: "DOCX / PDF / RTF",
-        accent: Color32::from_rgb(2, 132, 199),
-        title: "Open Document",
-        desc: "Read & edit DOCX, PDF, ODT, RTF, CSV, and plain text files",
-    },
-    TileSpec {
-        act: HubAction::NewGost,
-        badge: "ISO / DIN / APA",
-        accent: Color32::from_rgb(16, 145, 95),
-        title: "Layout Presets",
-        desc: "ISO/DIN 5008, APA 7, MLA 9, US Letter & GOST standards",
-    },
-];
-
-const ROW_SECURITY: [TileSpec; 3] = [
-    TileSpec {
-        act: HubAction::ImposeAndMerge,
-        badge: "A5 -> A4 / MERGE",
-        accent: Color32::from_rgb(124, 58, 237),
-        title: "Merge & Imposition",
-        desc: "Combine files into PDF, scan spreads, and 2-up A5 on A4",
-    },
-    TileSpec {
-        act: HubAction::XrayAudit,
-        badge: "X-RAY / AUDIT",
-        accent: Color32::from_rgb(217, 119, 6),
-        title: "X-Ray & Sanitize",
-        desc: "Detect hidden text, macros, metadata, and clean export",
-    },
-    TileSpec {
-        act: HubAction::StampCensorScan,
-        badge: "STAMP / PII / SCAN",
-        accent: Color32::from_rgb(225, 29, 72),
-        title: "Stamp, Redact & Scan",
-        desc: "Transparent stamps, burn PII, and bake into raster PDF",
-    },
-];
-fn draw_tile(ui: &mut egui::Ui, spec: &TileSpec, w: f32) -> bool {
-    let h = w;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    bg_tint: Color32,
+    icon: TileIcon,
+    title: &str,
+    desc: &str,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 102.0), egui::Sense::click());
     let hov = resp.hovered();
-    let p = ui.painter();
+    let fill = if hov { Color32::WHITE } else { Color32::from_rgb(252, 253, 255) };
     let border = if hov {
-        Stroke::new(1.6_f32, spec.accent)
+        Stroke::new(1.5_f32, accent)
     } else {
-        Stroke::new(1.0_f32, Color32::from_rgb(222, 227, 236))
+        Stroke::new(1.0_f32, Color32::from_rgb(218, 224, 234))
     };
-    p.rect_filled(rect.translate(Vec2::new(0.0, 2.0)), CornerRadius::same(12), Color32::from_black_alpha(14));
-    p.rect_filled(rect, CornerRadius::same(12), spec.accent);
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(10), fill);
+    p.rect_stroke(rect, CornerRadius::same(10), border, egui::StrokeKind::Inside);
 
-    let body_rect = Rect::from_min_max(Pos2::new(rect.min.x + 5.0, rect.min.y + 0.5), Pos2::new(rect.max.x - 0.5, rect.max.y - 0.5));
-    let body_cr = CornerRadius { nw: 7, sw: 7, ne: 12, se: 12 };
-    p.rect_filled(body_rect, body_cr, Color32::WHITE);
-
-    let alpha_left = if hov { 62 } else { 36 };
-    let left_col = Color32::from_rgba_unmultiplied(spec.accent.r(), spec.accent.g(), spec.accent.b(), alpha_left);
-    let right_col = Color32::from_rgba_unmultiplied(spec.accent.r(), spec.accent.g(), spec.accent.b(), if hov { 10 } else { 0 });
-
-    let mut mesh = egui::Mesh::default();
-    let grad_rect = body_rect.shrink(2.0);
-    mesh.colored_vertex(grad_rect.left_top(), left_col);
-    mesh.colored_vertex(grad_rect.right_top(), right_col);
-    mesh.colored_vertex(grad_rect.right_bottom(), right_col);
-    mesh.colored_vertex(grad_rect.left_bottom(), left_col);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    p.add(egui::Shape::mesh(mesh));
-    p.rect_stroke(rect, CornerRadius::same(12), border, egui::StrokeKind::Inside);
-
-    let badge_rect = Rect::from_min_size(rect.min + Vec2::new(18.0, 18.0), Vec2::new(138.0, 22.0));
-    p.rect_filled(badge_rect, CornerRadius::same(5), spec.accent);
-    p.text(
-        badge_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        spec.badge,
-        egui::FontId::proportional(10.5),
-        Color32::WHITE,
-    );
-    p.text(
-        rect.min + Vec2::new(18.0, 56.0),
-        egui::Align2::LEFT_TOP,
-        spec.title,
-        egui::FontId::proportional(16.5),
-        Color32::from_rgb(18, 22, 32),
-    );
-    let galley = p.layout(
-        spec.desc.to_string(),
-        egui::FontId::proportional(13.0),
-        Color32::from_rgb(88, 96, 112),
-        w - 34.0,
-    );
-    p.galley(rect.min + Vec2::new(18.0, 86.0), galley, Color32::GRAY);
+    let badge = Rect::from_min_size(Pos2::new(rect.min.x + 14.0, rect.min.y + 18.0), Vec2::splat(44.0));
+    p.rect_filled(badge, CornerRadius::same(10), bg_tint);
+    let c = badge.center();
+    let st = Stroke::new(2.0_f32, accent);
+    match icon {
+        TileIcon::PlusDoc => {
+            p.rect_stroke(Rect::from_center_size(c, Vec2::new(16.0, 20.0)), CornerRadius::same(2), st, egui::StrokeKind::Middle);
+            p.line_segment([Pos2::new(c.x - 4.0, c.y), Pos2::new(c.x + 4.0, c.y)], st);
+            p.line_segment([Pos2::new(c.x, c.y - 4.0), Pos2::new(c.x, c.y + 4.0)], st);
+        }
+        TileIcon::FolderOpen => {
+            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 2.0), Vec2::new(20.0, 14.0)), CornerRadius::same(2), st, egui::StrokeKind::Middle);
+            p.line_segment([Pos2::new(c.x - 10.0, c.y - 5.0), Pos2::new(c.x - 2.0, c.y - 8.0)], st);
+        }
+        TileIcon::ShieldGost => {
+            p.circle_stroke(c, 9.5, st);
+            p.line_segment([Pos2::new(c.x - 4.0, c.y), Pos2::new(c.x - 1.0, c.y + 3.5)], st);
+            p.line_segment([Pos2::new(c.x - 1.0, c.y + 3.5), Pos2::new(c.x + 5.0, c.y - 3.5)], st);
+        }
+        TileIcon::MergeDocs => {
+            p.rect_stroke(Rect::from_center_size(c - Vec2::new(3.5, 2.0), Vec2::new(12.0, 15.0)), CornerRadius::same(1), st, egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_center_size(c + Vec2::new(3.5, 2.0), Vec2::new(12.0, 15.0)), CornerRadius::same(1), st, egui::StrokeKind::Middle);
+        }
+        TileIcon::XrayScan => {
+            p.circle_stroke(c - Vec2::new(2.0, 2.0), 7.5, st);
+            p.line_segment([Pos2::new(c.x + 3.5, c.y + 3.5), Pos2::new(c.x + 9.0, c.y + 9.0)], st);
+        }
+        TileIcon::StampBurn => {
+            p.circle_stroke(c, 9.0, st);
+            p.circle_filled(c, 3.5, accent);
+        }
+    }
+    let tx = badge.max.x + 14.0;
+    p.text(Pos2::new(tx, rect.min.y + 20.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(14.5), Color32::from_rgb(17, 24, 39));
+    let gal = ui.fonts(|f| f.layout(desc.to_string(), egui::FontId::proportional(11.5), Color32::from_rgb(100, 116, 139), (rect.max.x - tx - 12.0).max(80.0))); p.galley(Pos2::new(tx, rect.min.y + 42.0), gal, Color32::TRANSPARENT);
     resp.clicked()
 }
 pub fn draw_home_hub(
     ui: &mut egui::Ui,
-    recents: &[PathBuf],
-    has_open_tabs: bool,
-    custom_fonts_count: usize,
-) -> Option<(HubAction, bool, bool)> {
-    let mut result = None;
-    let mut open_fonts_dir = false;
+    recent: &[PathBuf],
+    has_open_docs: bool,
+    open_recent: &mut Option<PathBuf>,
+    lang: Lang,
+    toggle_lang: &mut bool,
+) -> HubAction {
+    let mut act = HubAction::None;
     egui::ScrollArea::vertical().show(ui, |ui| {
-        let max_w = 720.0_f32;
-        let pad_x = ((ui.available_width() - max_w) * 0.5).max(24.0);
-        ui.add_space(20.0);
+        let max_w = ui.available_width().min(940.0);
+        let pad_x = ((ui.available_width() - max_w) * 0.5).max(16.0);
+        ui.add_space(22.0);
         ui.horizontal(|ui| {
             ui.add_space(pad_x);
             ui.vertical(|ui| {
-                ui.set_max_width(max_w);
+                ui.set_width(max_w);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Mtk · Documents").size(24.0).strong().color(Color32::from_rgb(20, 24, 34)));
-                    ui.add_space(16.0);
-                    if has_open_tabs && ui.button("Back to Editor").clicked() {
-                        result = Some((HubAction::NewDoc, true, false));
-                    }
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(lang.hub_title()).size(26.0).strong().color(Color32::from_rgb(15, 23, 42)));
+                        ui.label(RichText::new(lang.hub_subtitle()).size(12.5).color(Color32::from_rgb(100, 116, 139)));
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let flbl = if custom_fonts_count > 0 {
-                            format!("Custom Fonts ({custom_fonts_count})")
-                        } else {
-                            "Fonts Folder".into()
-                        };
-                        if ui.button(flbl).on_hover_text("Open fonts/ folder next to executable (auto-loads .ttf and .otf)").clicked() {
-                            open_fonts_dir = true;
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(lang.badge()).strong().size(12.0))
+                                    .fill(Color32::from_rgb(226, 232, 240)),
+                            )
+                            .on_hover_text("Switch language (EN / RU)")
+                            .clicked()
+                        {
+                            *toggle_lang = true;
+                        }
+                        if has_open_docs && ui.button(lang.back_to_editor()).clicked() {
+                            act = HubAction::BackToEditor;
+                        }
+                        let c_cnt = custom_font_count();
+                        let flbl = if c_cnt > 0 { lang.custom_fonts(c_cnt) } else { lang.fonts_folder().to_string() };
+                        if ui.button(flbl).on_hover_text(lang.fonts_folder_tip()).clicked() {
+                            open_fonts_folder();
                         }
                     });
                 });
-                ui.label(RichText::new("Local-first document suite — no cloud, no subscriptions, no hidden risks").size(13.5).color(Color32::from_rgb(100, 108, 122)));
-                ui.add_space(16.0);
-
-                let gap = 14.0;
-                let tile_w = ((max_w - gap * 2.0) / 3.0).floor();
-
-                ui.label(RichText::new("CREATE & LAYOUT").size(11.5).strong().color(Color32::from_rgb(110, 118, 132)));
+                ui.add_space(18.0);
+                ui.label(RichText::new(lang.sec_create()).size(11.0).strong().color(Color32::from_rgb(100, 116, 139)));
                 ui.add_space(8.0);
+                let col_w = ((max_w - 28.0) / 3.0).max(220.0);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for spec in &ROW_CREATE {
-                        if draw_tile(ui, spec, tile_w) {
-                            result = Some((spec.act, false, false));
-                        }
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    if draw_tile(ui, col_w, Color32::from_rgb(37, 99, 235), Color32::from_rgb(219, 234, 254), TileIcon::PlusDoc, lang.tile_new_title(), lang.tile_new_desc()) {
+                        act = HubAction::NewDoc;
+                    }
+                    if draw_tile(ui, col_w, Color32::from_rgb(13, 148, 136), Color32::from_rgb(204, 251, 241), TileIcon::FolderOpen, lang.tile_open_title(), lang.tile_open_desc()) {
+                        act = HubAction::OpenDoc;
+                    }
+                    if draw_tile(ui, col_w, Color32::from_rgb(79, 70, 229), Color32::from_rgb(224, 231, 255), TileIcon::ShieldGost, lang.tile_gost_title(), lang.tile_gost_desc()) {
+                        act = HubAction::Gost;
                     }
                 });
-
-                ui.add_space(20.0);
-                ui.label(RichText::new("ASSEMBLY & SECURITY").size(11.5).strong().color(Color32::from_rgb(110, 118, 132)));
+                ui.add_space(18.0);
+                ui.label(RichText::new(lang.sec_security()).size(11.0).strong().color(Color32::from_rgb(100, 116, 139)));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for spec in &ROW_SECURITY {
-                        if draw_tile(ui, spec, tile_w) {
-                            result = Some((spec.act, false, false));
-                        }
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    if draw_tile(ui, col_w, Color32::from_rgb(217, 119, 6), Color32::from_rgb(254, 243, 199), TileIcon::MergeDocs, lang.tile_merge_title(), lang.tile_merge_desc()) {
+                        act = HubAction::Merge;
+                    }
+                    if draw_tile(ui, col_w, Color32::from_rgb(220, 38, 38), Color32::from_rgb(254, 226, 226), TileIcon::XrayScan, lang.tile_xray_title(), lang.tile_xray_desc()) {
+                        act = HubAction::Xray;
+                    }
+                    if draw_tile(ui, col_w, Color32::from_rgb(147, 51, 234), Color32::from_rgb(243, 232, 255), TileIcon::StampBurn, lang.tile_redact_title(), lang.tile_redact_desc()) {
+                        act = HubAction::RedactScan;
                     }
                 });
-
-                if !recents.is_empty() {
-                    ui.add_space(24.0);
-                    ui.separator();
-                    ui.add_space(10.0);
-                    ui.label(RichText::new("RECENT DOCUMENTS").size(11.5).strong().color(Color32::from_rgb(110, 118, 132)));
+                if !recent.is_empty() {
+                    ui.add_space(22.0);
+                    ui.label(RichText::new(lang.sec_recent()).size(11.0).strong().color(Color32::from_rgb(100, 116, 139)));
                     ui.add_space(6.0);
-                    for (idx, p) in recents.iter().enumerate() {
-                        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("Файл");
-                        let full = p.display().to_string();
+                    let fallback_nm = lang.pick("File", "Файл");
+                    for p in recent.iter().take(6) {
+                        let nm = p.file_name().and_then(|s| s.to_str()).unwrap_or(fallback_nm);
+                        let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
                         ui.horizontal(|ui| {
-                            if ui.link(RichText::new(format!("📄 {name}")).strong()).clicked() {
-                                result = Some((HubAction::OpenRecent(idx), false, false));
+                            if ui.link(RichText::new(nm).strong().size(12.5)).clicked() {
+                                *open_recent = Some(p.clone());
                             }
-                            ui.label(RichText::new(full).size(11.5).color(Color32::GRAY));
+                            ui.label(RichText::new(dir).size(11.0).color(Color32::from_rgb(148, 163, 184)));
                         });
                     }
                 }
             });
         });
     });
-    if open_fonts_dir {
-        return Some((HubAction::NewDoc, false, true));
-    }
-    result
+    act
 }
