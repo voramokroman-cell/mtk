@@ -16,7 +16,8 @@ ab_glyph = "0.2"
 rfd = "0.15"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-io"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+
 
 
 [profile.release]
