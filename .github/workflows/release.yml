@@ -1,7 +1,8 @@
-﻿name: Release Build (Windows & Linux)
+name: Release Build (Windows & Linux)
 
 on:
   push:
+    branches: [ main, master ]
     tags:
       - 'v*'
 
@@ -29,19 +30,29 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
+          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build release
-        run: cargo build --release --locked
+        run: cargo build --release
 
-      - name: Rename binary
+      - name: Rename and measure binary
         shell: bash
-        run: cp target/release/${{ matrix.bin }} ${{ matrix.asset }}
+        run: |
+          cp target/release/${{ matrix.bin }} ${{ matrix.asset }}
+          ls -lh ${{ matrix.asset }}
+          stat -c "%s bytes" ${{ matrix.asset }} 2>/dev/null || wc -c < ${{ matrix.asset }}
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
 
       - name: Upload to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ matrix.asset }}
