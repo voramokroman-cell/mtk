@@ -4,17 +4,22 @@ version = "0.1.3"
 edition = "2021"
 
 [dependencies]
-eframe = "0.31"
+eframe = { version = "0.31", default-features = false, features = ["accesskit", "glow", "wayland", "x11"] }
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 quick-xml = "0.37"
-rfd = "0.15"
 arboard = "3.4"
 lopdf = "0.34"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 ab_glyph = "0.2"
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = "0.15"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }
+
 [profile.release]
-opt-level = 3
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
