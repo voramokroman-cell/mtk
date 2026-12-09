@@ -17,14 +17,14 @@
 
 ---
 
-## Сборка из исходников
+## Build from Source
 
-`ash
-git clone https://github.com
+```bash
+git clone https://github.com/voramokroman-cell/mtk.git
 cd mtk
 cargo build --release
-``n
----
+```
+
 
 ## Лицензия
 
