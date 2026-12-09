@@ -17,14 +17,14 @@ pub fn export_pdf(doc: &DocumentState, path: &Path) -> Result<(), String> {
 
 pub fn save_pdf(doc: &DocumentState, path: &Path) -> Result<(), String> {
     let mut work_doc = doc.clone();
-    let m_fn = |ch: char, pt: f32, bold: bool, _: bool, fname: &str| -> f32 {
+    let _m_fn = |ch: char, pt: f32, bold: bool, _: bool, fname: &str| -> f32 {
         let base = if fname.contains("Mono") { 0.6 } else if ch.is_ascii() { 0.48 } else { 0.54 };
         pt * 0.3528 * base * if bold { 1.06 } else { 1.0 }
     };
-    let mut sheets = build_mtk_sheets(&work_doc, &m_fn);
+    let mut sheets = build_mtk_sheets(&work_doc, &crate::fonts::measure_glyph_mm);
     if !work_doc.redactions.is_empty() {
         crate::raster_ops::burn_redactions_permanent(&mut work_doc, &sheets, true, false);
-        sheets = build_mtk_sheets(&work_doc, &m_fn);
+        sheets = build_mtk_sheets(&work_doc, &crate::fonts::measure_glyph_mm);
     }
     export_sheets_to_pdf(&sheets, path)
 }
@@ -191,7 +191,7 @@ pub fn export_sheets_to_pdf(sheets: &[MtkSheet], path: &Path) -> Result<(), Stri
         }
         for bx in &sh.boxes {
             match &bx.content {
-                BoxContent::Text { text, bold, italic, font_pt, font_name, .. } => {
+                BoxContent::Text { text, bold, italic, font_pt, font_name, color, hidden_layer, .. } => { if *hidden_layer { continue; }
                     let slot = font_slot_index(font_name, *bold, *italic);
                     let (hex, cmap) = encode_cid_hex(text, font_refs.get(slot).and_then(|o| o.as_ref()));
                     if let Some(m) = font_cmap_maps.get_mut(slot) {
@@ -199,7 +199,7 @@ pub fn export_sheets_to_pdf(sheets: &[MtkSheet], path: &Path) -> Result<(), Stri
                     }
                     let x = bx.x_mm * mm_to_pt;
                     let y = ph - bx.y_mm * mm_to_pt - font_pt * 0.82;
-                    stream.push_str(&format!("BT /F{} {:.1} Tf 0 g 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n", slot + 1, font_pt, x, y, hex));
+                    let cc = match color { Some([r, g, b]) => format!("{:.3} {:.3} {:.3} rg", *r as f32 / 255.0, *g as f32 / 255.0, *b as f32 / 255.0), None => "0 g".into() }; stream.push_str(&format!("BT /F{} {:.1} Tf {} 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n", slot + 1, font_pt, cc, x, y, hex));
                 }
                 BoxContent::Cell { text, borders, .. } => {
                     let (x, y, w, h) = (bx.x_mm * mm_to_pt, ph - (bx.y_mm + bx.h_mm) * mm_to_pt, bx.w_mm * mm_to_pt, bx.h_mm * mm_to_pt);

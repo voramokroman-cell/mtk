@@ -1,4 +1,4 @@
-﻿use crate::fonts::{font_slot_index, EMBEDDED_FONTS};
+use crate::fonts::{font_slot_index, EMBEDDED_FONTS};
 use crate::model::{next_image_id, ImageBlock, ImageLayer, PageGeometry};
 use crate::mtk_layout::{BoxContent, MtkBox, MtkSheet};
 use crate::pdf_io::export_sheets_to_pdf;
@@ -170,12 +170,12 @@ pub fn export_as_scan_pdf(
         }
         for bx in &sh.boxes {
             match &bx.content {
-                BoxContent::Text { text, bold, italic, font_pt, font_name, .. } => {
+                BoxContent::Text { text, bold, italic, font_pt, font_name, color, hidden_layer, .. } => { if *hidden_layer { continue; }
                     let slot = font_slot_index(font_name, *bold, *italic);
                     if let Some(Some(f)) = font_refs.get(slot) {
                         let scale = PxScale::from(font_pt * pt_to_px);
                         let sf = f.as_scaled(scale);
-                        let mut cx = bx.x_mm * mm_to_px;
+                        let [tr_c, tg_c, tb_c] = color.unwrap_or([22, 24, 30]); let mut cx = bx.x_mm * mm_to_px;
                         let cy = bx.y_mm * mm_to_px + sf.ascent();
                         for ch in text.chars() {
                             let gid = f.glyph_id(ch);
@@ -187,7 +187,7 @@ pub fn export_as_scan_pdf(
                                     let py = b.min.y as i32 + gy as i32;
                                     if px >= 0 && py >= 0 && (px as usize) < w_px && (py as usize) < h_px {
                                         let idx = (py as usize * w_px + px as usize) * 4;
-                                        blend_pixel(&mut buf, idx, 22, 24, 30, (cov * 235.0) as u8);
+                                        blend_pixel(&mut buf, idx, tr_c, tg_c, tb_c, (cov * 235.0) as u8);
                                     }
                                 });
                             }
@@ -206,7 +206,7 @@ pub fn export_as_scan_pdf(
                     if let Some(Some(f)) = font_refs.first() {
                         let scale = PxScale::from(10.5 * pt_to_px);
                         let sf = f.as_scaled(scale);
-                        let mut cx = (x0 + 4) as f32;
+                        let [tr_c, tg_c, tb_c] = [22u8, 24, 30]; let mut cx = (x0 + 4) as f32;
                         let cy = (y0 + 3) as f32 + sf.ascent();
                         for ch in text.chars() {
                             if cx > (x1 - 4) as f32 { break; }
@@ -219,7 +219,7 @@ pub fn export_as_scan_pdf(
                                     let py = b.min.y as i32 + gy as i32;
                                     if px >= 0 && py >= 0 && (px as usize) < w_px && (py as usize) < h_px {
                                         let idx = (py as usize * w_px + px as usize) * 4;
-                                        blend_pixel(&mut buf, idx, 22, 24, 30, (cov * 235.0) as u8);
+                                        blend_pixel(&mut buf, idx, tr_c, tg_c, tb_c, (cov * 235.0) as u8);
                                     }
                                 });
                             }
@@ -377,13 +377,13 @@ pub fn burn_redactions_permanent(
         for bx in &sh.boxes {
             if bx.x_mm + bx.w_mm < rx || bx.x_mm > rx1 || bx.y_mm + bx.h_mm < ry || bx.y_mm > ry1 { continue; }
             match &bx.content {
-                BoxContent::Text { block_idx, char_start, text, .. } => {
-                    let cnt = text.chars().count();
-                    if cnt == 0 { continue; }
-                    let cw = bx.w_mm / cnt as f32;
+                BoxContent::Text { block_idx, char_start, text, bold, italic, font_pt, font_name, .. } => {
+                    if text.is_empty() { continue; }
+                    
+                    let mut cx = bx.x_mm;
                     let set = mask_chars.entry(*block_idx).or_default();
-                    for k in 0..cnt {
-                        let cx0 = bx.x_mm + k as f32 * cw;
+                    for k in 0..text.chars().count() {
+                        let ch = text.chars().nth(k).unwrap_or(' '); let cw = crate::fonts::measure_glyph_mm(ch, *font_pt, *bold, *italic, font_name); let cx0 = cx; cx += cw;
                         if cx0 + cw > rx && cx0 < rx1 { set.insert(*char_start + k); }
                     }
                 }
@@ -398,7 +398,7 @@ pub fn burn_redactions_permanent(
             for r in &mut p.runs {
                 let mut rebuilt = String::with_capacity(r.text.len());
                 for ch in r.text.chars() {
-                    if set.contains(&pos) { if keep_layout { rebuilt.push('█'); } } else { rebuilt.push(ch); }
+                    if set.contains(&pos) { if keep_layout && !r.hidden_layer { rebuilt.push('█'); } } else { rebuilt.push(ch); }
                     pos += 1;
                 }
                 r.text = rebuilt;

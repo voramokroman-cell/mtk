@@ -122,26 +122,33 @@ fn hex_to_utf16_string(h: &str) -> String {
 fn parse_cmap(raw: &[u8]) -> HashMap<u32, String> {
     let mut map = HashMap::new();
     let txt = String::from_utf8_lossy(raw);
-    let mut mode = 0u8;
-    for line in txt.lines() {
-        let l = line.trim();
-        if l.ends_with("beginbfchar") { mode = 1; continue; }
-        if l.ends_with("beginbfrange") { mode = 2; continue; }
-        if l == "endbfchar" || l == "endbfrange" { mode = 0; continue; }
-        let hexes: Vec<&str> = l.split('<').skip(1).filter_map(|s| s.split('>').next()).collect();
-        if mode == 1 && hexes.len() >= 2 {
-            if let Ok(src) = u32::from_str_radix(hexes[0], 16) {
-                map.insert(src, hex_to_utf16_string(hexes[1]));
+    let mut rest = txt.as_ref();
+    while let Some(p0) = rest.find("beginbfchar") {
+        let after = &rest[p0 + 11..];
+        let end = after.find("endbfchar").unwrap_or(after.len());
+        let hexes: Vec<&str> = after[..end].split('<').skip(1).filter_map(|s| s.split('>').next()).collect();
+        for pair in hexes.chunks_exact(2) {
+            if let Ok(src) = u32::from_str_radix(pair[0].trim(), 16) {
+                map.insert(src, hex_to_utf16_string(pair[1].trim()));
             }
-        } else if mode == 2 && hexes.len() >= 3 {
-            if let (Ok(s0), Ok(s1)) = (u32::from_str_radix(hexes[0], 16), u32::from_str_radix(hexes[1], 16)) {
-                let mut dst = u32::from_str_radix(hexes[2], 16).unwrap_or(0);
+        }
+        rest = &after[end..];
+    }
+    let mut rest = txt.as_ref();
+    while let Some(p0) = rest.find("beginbfrange") {
+        let after = &rest[p0 + 12..];
+        let end = after.find("endbfrange").unwrap_or(after.len());
+        let hexes: Vec<&str> = after[..end].split('<').skip(1).filter_map(|s| s.split('>').next()).collect();
+        for tri in hexes.chunks_exact(3) {
+            if let (Ok(s0), Ok(s1)) = (u32::from_str_radix(tri[0].trim(), 16), u32::from_str_radix(tri[1].trim(), 16)) {
+                let mut dst = u32::from_str_radix(tri[2].trim(), 16).unwrap_or(0);
                 for code in s0..=s1 {
                     if let Some(ch) = char::from_u32(dst) { map.insert(code, ch.to_string()); }
                     dst += 1;
                 }
             }
         }
+        rest = &after[end..];
     }
     map
 }
@@ -179,7 +186,7 @@ fn build_fonts(doc: &Document, res: &lopdf::Dictionary) -> HashMap<Vec<u8>, Font
         }
         if let Ok(tu) = fd.get(b"ToUnicode").and_then(|o| doc.dereference(o)).map(|(_, o)| o) {
             if let Ok(st) = tu.as_stream() {
-                if let Ok(raw) = st.decompressed_content() { fm.cmap = parse_cmap(&raw); }
+                let raw = st.decompressed_content().unwrap_or_else(|_| st.content.clone()); fm.cmap = parse_cmap(&raw);
             }
         }
         if fm.cmap.keys().any(|&k| k > 255) { fm.is_two_byte = true; }
@@ -211,91 +218,7 @@ fn decode_text(bytes: &[u8], fm: &FontMap) -> String {
     }
     out
 }
-fn decode_xobject_image(
-    doc: &Document,
-    st: &lopdf::Stream,
-    fill_rgb: [u8; 3],
-) -> Option<(usize, usize, Vec<u8>)> {
-    let d = &st.dict;
-    let w = d.get(b"Width").and_then(|o| o.as_i64()).unwrap_or(0) as usize;
-    let h = d.get(b"Height").and_then(|o| o.as_i64()).unwrap_or(0) as usize;
-    if w == 0 || h == 0 || w > 8000 || h > 8000 { return None; }
-    let bpc = d.get(b"BitsPerComponent").and_then(|o| o.as_i64()).unwrap_or(8) as usize;
-    let is_mask = d.get(b"ImageMask").and_then(|o| o.as_bool()).unwrap_or(false);
-    let mut inv_mask = false;
-    if let Ok(arr) = d.get(b"Decode").and_then(|o| o.as_array()) {
-        if arr.len() >= 2 && obj_f32(&arr[0]).unwrap_or(0.0) > obj_f32(&arr[1]).unwrap_or(1.0) {
-            inv_mask = true;
-        }
-    }
-    let filter = d.get(b"Filter").ok().and_then(|o| o.as_name_str().ok()).unwrap_or("");
-    if filter == "DCTDecode" {
-        let img = image::load_from_memory(&st.content).ok()?.to_rgba8();
-        return Some((img.width() as usize, img.height() as usize, img.into_raw()));
-    }
-    let raw = st.decompressed_content().or_else(|_| lopdf::Stream::new(lopdf::Dictionary::from_iter(vec![(b"Filter".to_vec(), lopdf::Object::Name(b"FlateDecode".to_vec()))]), st.content.trim_ascii().to_vec()).decompressed_content()).unwrap_or_else(|_| st.content.clone());
-    let mut rgba = vec![0u8; w * h * 4];
-    if is_mask || bpc == 1 {
-        let row_bytes = (w + 7) / 8;
-        for y in 0..h {
-            for x in 0..w {
-                let idx = y * row_bytes + x / 8;
-                let bit = (raw.get(idx).copied().unwrap_or(0) >> (7 - (x % 8))) & 1;
-                let paint = if inv_mask { bit == 1 } else { bit == 0 };
-                let p = (y * w + x) * 4;
-                if paint {
-                    rgba[p] = fill_rgb[0]; rgba[p + 1] = fill_rgb[1];
-                    rgba[p + 2] = fill_rgb[2]; rgba[p + 3] = 255;
-                }
-            }
-        }
-        return Some((w, h, rgba));
-    }
-    let cs = d.get(b"ColorSpace").ok().and_then(|o| o.as_name_str().ok()).unwrap_or("DeviceRGB");
-    let ch = if cs.contains("Gray") { 1 } else if cs.contains("CMYK") { 4 } else { 3 };
-    let rb = w * ch;
-    let mut raw = raw;
-    if raw.len() == (rb + 1) * h {
-        let (mut unf, mut prev) = (Vec::with_capacity(rb * h), vec![0u8; rb]);
-        for r in 0..h {
-            let ft = raw[r * (rb + 1)];
-            let mut cur = raw[r * (rb + 1) + 1..(r + 1) * (rb + 1)].to_vec();
-            match ft {
-                1 => { for i in ch..rb { cur[i] = cur[i].wrapping_add(cur[i - ch]); } }
-                2 => { for i in 0..rb { cur[i] = cur[i].wrapping_add(prev[i]); } }
-                3 => { for i in 0..rb { let a = if i >= ch { cur[i - ch] as u16 } else { 0 }; cur[i] = cur[i].wrapping_add(((a + prev[i] as u16) / 2) as u8); } }
-                4 => { for i in 0..rb { let (a, b, c) = (if i >= ch { cur[i - ch] as i32 } else { 0 }, prev[i] as i32, if i >= ch { prev[i - ch] as i32 } else { 0 }); let pr = a + b - c; let (pa, pb, pc) = ((pr - a).abs(), (pr - b).abs(), (pr - c).abs()); cur[i] = cur[i].wrapping_add((if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }) as u8); } }
-                _ => {}
-            }
-            unf.extend_from_slice(&cur); prev = cur;
-        }
-        raw = unf;
-    }
-    for i in 0..(w * h) {
-        let s = i * ch;
-        let p = i * 4;
-        if ch == 1 {
-            let g = raw.get(s).copied().unwrap_or(255);
-            rgba[p] = g; rgba[p + 1] = g; rgba[p + 2] = g; rgba[p + 3] = 255;
-        } else if ch == 3 {
-            rgba[p] = raw.get(s).copied().unwrap_or(255);
-            rgba[p + 1] = raw.get(s + 1).copied().unwrap_or(255);
-            rgba[p + 2] = raw.get(s + 2).copied().unwrap_or(255);
-            rgba[p + 3] = 255;
-        } else {
-            let c = raw.get(s).copied().unwrap_or(0) as f32 / 255.0;
-            let m = raw.get(s + 1).copied().unwrap_or(0) as f32 / 255.0;
-            let yk = raw.get(s + 2).copied().unwrap_or(0) as f32 / 255.0;
-            let k = raw.get(s + 3).copied().unwrap_or(0) as f32 / 255.0;
-            rgba[p] = ((1.0 - c) * (1.0 - k) * 255.0) as u8;
-            rgba[p + 1] = ((1.0 - m) * (1.0 - k) * 255.0) as u8;
-            rgba[p + 2] = ((1.0 - yk) * (1.0 - k) * 255.0) as u8;
-            rgba[p + 3] = 255;
-        }
-    }
-    let _ = doc;
-    Some((w, h, rgba))
-}
+fn decode_xobject_image(doc: &Document, st: &lopdf::Stream, fill_rgb: [u8; 3]) -> Option<(usize, usize, Vec<u8>)> { let d = &st.dict; let w = d.get(b"Width").and_then(|o| o.as_i64()).unwrap_or(0) as usize; let h = d.get(b"Height").and_then(|o| o.as_i64()).unwrap_or(0) as usize; if w == 0 || h == 0 || w > 8000 || h > 8000 { return None; } let bpc = d.get(b"BitsPerComponent").and_then(|o| o.as_i64()).unwrap_or(8) as usize; let is_mask = d.get(b"ImageMask").and_then(|o| o.as_bool()).unwrap_or(false); let mut inv_mask = false; if let Ok(arr) = d.get(b"Decode").and_then(|o| o.as_array()) { if arr.len() >= 2 && obj_f32(&arr[0]).unwrap_or(0.0) > obj_f32(&arr[1]).unwrap_or(1.0) { inv_mask = true; } } let is_dct = match d.get(b"Filter").ok() { Some(Object::Name(n)) => n == b"DCTDecode", Some(Object::Array(a)) => a.iter().any(|x| x.as_name_str().unwrap_or("") == "DCTDecode"), _ => false }; if is_dct { if let Ok(img) = image::load_from_memory(&st.content) { let im = img.to_rgba8(); return Some((im.width() as usize, im.height() as usize, im.into_raw())); } } let raw_vec = st.decompressed_content().unwrap_or_else(|_| st.content.clone()); let mut rgba = vec![0u8; w * h * 4]; if is_mask || bpc == 1 { let rb = (w + 7) / 8; let raw = if raw_vec.len() > rb * h && raw_vec.len() <= rb * h + 4 { &raw_vec[raw_vec.len() - rb * h..] } else { &raw_vec[..] }; for y in 0..h { for x in 0..w { let bit = (raw.get(y * rb + x / 8).copied().unwrap_or(0) >> (7 - (x % 8))) & 1; let paint = if inv_mask { bit == 1 } else { bit == 0 }; if paint { let p = (y * w + x) * 4; rgba[p] = fill_rgb[0]; rgba[p + 1] = fill_rgb[1]; rgba[p + 2] = fill_rgb[2]; rgba[p + 3] = 255; } } } return Some((w, h, rgba)); } let ch = match d.get(b"ColorSpace").ok().and_then(|o| doc.dereference(o).ok()).map(|(_, o)| o) { Some(Object::Name(n)) if n == b"DeviceGray" => 1, Some(Object::Name(n)) if n == b"DeviceCMYK" => 4, Some(Object::Array(a)) => { match a.first().and_then(|x| x.as_name_str().ok()).unwrap_or("") { "DeviceGray" | "CalGray" => 1, "DeviceCMYK" => 4, "ICCBased" => a.get(1).and_then(|o| doc.dereference(o).ok()).and_then(|(_, o)| o.as_stream().ok()).and_then(|s| s.dict.get(b"N").and_then(|n| n.as_i64()).ok()).unwrap_or(3) as usize, _ => 3 } } _ => 3 }; let step = if bpc == 16 { 2 } else { 1 }; let need = w * h * ch * step; let mut raw = if raw_vec.len() > need && raw_vec.len() <= need + 4 { raw_vec[raw_vec.len() - need..].to_vec() } else { raw_vec }; let rb = w * ch * step; if raw.len() == (rb + 1) * h { let (mut unf, mut prev) = (Vec::with_capacity(rb * h), vec![0u8; rb]); for r in 0..h { let ft = raw[r * (rb + 1)]; let mut cur = raw[r * (rb + 1) + 1..(r + 1) * (rb + 1)].to_vec(); match ft { 1 => { for i in (ch * step)..rb { cur[i] = cur[i].wrapping_add(cur[i - ch * step]); } } 2 => { for i in 0..rb { cur[i] = cur[i].wrapping_add(prev[i]); } } 3 => { for i in 0..rb { let a = if i >= ch * step { cur[i - ch * step] as u16 } else { 0 }; cur[i] = cur[i].wrapping_add(((a + prev[i] as u16) / 2) as u8); } } 4 => { for i in 0..rb { let (a, b, c) = (if i >= ch * step { cur[i - ch * step] as i32 } else { 0 }, prev[i] as i32, if i >= ch * step { prev[i - ch * step] as i32 } else { 0 }); let pr = a + b - c; let (pa, pb, pc) = ((pr - a).abs(), (pr - b).abs(), (pr - c).abs()); cur[i] = cur[i].wrapping_add((if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }) as u8); } } _ => {} } unf.extend_from_slice(&cur); prev = cur; } raw = unf; } for i in 0..(w * h) { let s = i * ch * step; let p = i * 4; if ch == 1 { let g = raw.get(s).copied().unwrap_or(255); rgba[p] = g; rgba[p + 1] = g; rgba[p + 2] = g; rgba[p + 3] = 255; } else if ch == 3 { rgba[p] = raw.get(s).copied().unwrap_or(255); rgba[p + 1] = raw.get(s + step).copied().unwrap_or(255); rgba[p + 2] = raw.get(s + 2 * step).copied().unwrap_or(255); rgba[p + 3] = 255; } else { let c = raw.get(s).copied().unwrap_or(0) as f32 / 255.0; let m = raw.get(s + step).copied().unwrap_or(0) as f32 / 255.0; let yk = raw.get(s + 2 * step).copied().unwrap_or(0) as f32 / 255.0; let k = raw.get(s + 3 * step).copied().unwrap_or(0) as f32 / 255.0; rgba[p] = ((1.0 - c) * (1.0 - k) * 255.0) as u8; rgba[p + 1] = ((1.0 - m) * (1.0 - k) * 255.0) as u8; rgba[p + 2] = ((1.0 - yk) * (1.0 - k) * 255.0) as u8; rgba[p + 3] = 255; } } if let Ok(sm_obj) = d.get(b"SMask").and_then(|o| doc.dereference(o)).map(|(_, o)| o) { if let Ok(sm_st) = sm_obj.as_stream() { let sm_v = sm_st.decompressed_content().unwrap_or_else(|_| sm_st.content.clone()); let sm_raw = if sm_v.len() > w * h && sm_v.len() <= w * h + 4 { &sm_v[sm_v.len() - w * h..] } else { &sm_v[..] }; if sm_raw.iter().filter(|&&v| v > 10).count() > (w * h / 20) { for i in 0..(w * h).min(sm_raw.len()) { rgba[i * 4 + 3] = sm_raw[i]; } } } } Some((w, h, rgba)) }
 #[derive(Clone)]
 struct GState {
     ctm: [f32; 6],

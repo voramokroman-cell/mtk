@@ -1,4 +1,4 @@
-﻿use crate::i18n::Lang;
+use crate::i18n::Lang;
 use crate::model::DocumentState;
 use std::io::Read;
 use std::path::Path;
@@ -136,7 +136,7 @@ pub fn open_any(path: &Path, lang: Lang) -> Result<DocumentState, String> {
 pub fn save_any(doc: &DocumentState, path: &Path) -> Result<(), String> {
     let mut target = path.to_path_buf();
     if let Some(ref orig) = doc.source_path {
-        if orig == &target {
+        if orig == &target || orig.to_string_lossy().eq_ignore_ascii_case(&target.to_string_lossy()) {
             let stem = target.file_stem().and_then(|s| s.to_str()).unwrap_or("Document");
             let ext_s = target.extension().and_then(|s| s.to_str()).unwrap_or("docx");
             target.set_file_name(format!("{stem}_clean.{ext_s}"));

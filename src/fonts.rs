@@ -28,7 +28,7 @@ pub fn custom_font_count() -> usize {
 }
 
 pub fn open_fonts_folder() {
-    let dir = std::path::PathBuf::from("fonts");
+    let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("fonts"))).unwrap_or_else(|| std::path::PathBuf::from("fonts"));
     let _ = std::fs::create_dir_all(&dir);
     #[cfg(target_os = "windows")]
     { let _ = std::process::Command::new("explorer").arg(&dir).spawn(); }
@@ -63,7 +63,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     }
     let mut prop = vec!["serif_reg".to_string(), "sans_reg".to_string()];
     let mut custom_list = Vec::new();
-    if let Ok(entries) = std::fs::read_dir("fonts") {
+    if let Ok(entries) = std::fs::read_dir(std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("fonts"))).unwrap_or_else(|| std::path::PathBuf::from("fonts"))) {
         for (i, entry) in entries.flatten().enumerate() {
             let p = entry.path();
             if p.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf")) {
@@ -118,4 +118,16 @@ pub fn resolve_font_id(family: &str, bold: bool, italic: bool, pt: f32, zoom: f3
     let idx = font_slot_index(family, bold, italic);
     let fid = EMBEDDED_FONTS.get(idx).map(|f| f.id).unwrap_or("serif_reg");
     FontId::new(px, FontFamily::Name(fid.into()))
+}
+
+pub fn measure_glyph_mm(ch: char, pt: f32, bold: bool, italic: bool, family: &str) -> f32 {
+    use ab_glyph::{Font, FontRef, ScaleFont};
+    static REFS: OnceLock<Vec<Option<FontRef<'static>>>> = OnceLock::new();
+    let refs = REFS.get_or_init(|| EMBEDDED_FONTS.iter().map(|ef| FontRef::try_from_slice(ef.bytes).ok()).collect());
+    if let Some(Some(f)) = refs.get(font_slot_index(family, bold, italic)) {
+        let sf = f.as_scaled(pt * (96.0 / 72.0));
+        return sf.h_advance(f.glyph_id(ch)) * (25.4 / 96.0);
+    }
+    let base = if family.to_lowercase().contains("mono") { 0.6 } else if ch.is_ascii() { 0.48 } else { 0.54 };
+    pt * 0.352778 * base * if bold { 1.06 } else { 1.0 }
 }

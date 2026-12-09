@@ -1,4 +1,4 @@
-﻿use crate::i18n::Lang;
+use crate::i18n::Lang;
 use crate::io_guard::{is_macro_entry, read_bounded, MAX_IMG_BYTES, MAX_XML_BYTES, MAX_ZIP_ENTRIES};
 use crate::io_mtk::{decode_zip_image, encode_png};
 use crate::model::{
@@ -124,7 +124,7 @@ pub fn open_docx_bytes(bytes: &[u8], lang: Lang) -> Result<DocumentState, String
     doc.blocks.clear();
     let (mut r, mut buf) = (Reader::from_str(&xml), Vec::new());
     r.config_mut().trim_text(false);
-    let (mut in_p, mut in_r, mut in_t, mut in_pos_h, mut in_pos_v, mut run_hidden) = (false, false, false, false, false, false);
+    let (mut in_p, mut in_r, mut in_t, mut in_pos_h, mut in_pos_v, mut run_hidden, mut in_del) = (false, false, false, false, false, false, false);
     let (mut pos_h_rel, mut pos_v_rel) = (String::from("page"), String::from("page"));
     let (mut runs, mut cur_txt, mut placed_imgs) = (Vec::new(), String::new(), Vec::new());
     let (mut bold, mut italic, mut pt, mut fname, mut orig_fname, mut run_col) = (false, false, 14.0_f32, String::from("PT Astra Serif"), None::<String>, None::<[u8; 3]>);
@@ -139,7 +139,7 @@ pub fn open_docx_bytes(bytes: &[u8], lang: Lang) -> Result<DocumentState, String
             Ok(Event::Start(e)) => {
                 let loc = e.name().as_ref().split(|&b| b == b':').last().unwrap_or(b"").to_vec();
                 match loc.as_slice() {
-                    b"ins" | b"del" => doc.xray.tracked_changes += 1,
+                    b"ins" => doc.xray.tracked_changes += 1, b"del" => { doc.xray.tracked_changes += 1; in_del = true; }
                     b"tbl" => { in_tbl = true; tbl_borders = true; tbl_rows.clear(); tbl_col_widths.clear(); }
                     b"tr" if in_tbl => { in_tr = true; cur_row.clear(); }
                     b"tc" if in_tr => { in_tc = true; cur_cell.clear(); }
@@ -254,14 +254,14 @@ pub fn open_docx_bytes(bytes: &[u8], lang: Lang) -> Result<DocumentState, String
                 if let Ok(t) = e.unescape() {
                     if in_pos_h { if let Ok(v) = t.trim().parse::<f32>() { let mm = v / 36000.0; last_ox = (if pos_h_rel == "column" || pos_h_rel == "margin" { doc.geom.margin_left_mm + mm } else { mm }).clamp(0.0, 240.0); } }
                     else if in_pos_v { if let Ok(v) = t.trim().parse::<f32>() { let mm = v / 36000.0; last_oy = (if pos_v_rel == "paragraph" { doc.geom.margin_top_mm + sect_paras as f32 * 7.2 + mm } else { mm }).clamp(0.0, 270.0); } }
-                    else if in_tc { cur_cell.push_str(&t); }
-                    else if !run_hidden { cur_txt.push_str(&t); }
+                    else if in_tc { if !run_hidden && !in_del { cur_cell.push_str(&t); } }
+                    else if !run_hidden && !in_del { cur_txt.push_str(&t); }
                 }
             }
             Ok(Event::End(e)) => {
                 let loc = e.name().as_ref().split(|&b| b == b':').last().unwrap_or(b"").to_vec();
                 match loc.as_slice() {
-                    b"posOffset" | b"t" => in_t = false,
+                    b"del" => in_del = false, b"posOffset" | b"t" => in_t = false,
                     b"positionH" => in_pos_h = false,
                     b"positionV" => in_pos_v = false,
                     b"r" => {
@@ -397,11 +397,11 @@ fn make_sect_oo(sg: &PageGeometry) -> String {
 }
 pub fn save_docx(doc: &DocumentState, path: &Path) -> Result<(), String> {
     let mut work_doc = doc.clone();
-    let m_fn = |ch: char, pt: f32, bold: bool, _: bool, fname: &str| -> f32 {
+    let _m_fn = |ch: char, pt: f32, bold: bool, _: bool, fname: &str| -> f32 {
         let base = if fname.contains("Mono") { 0.6 } else if ch.is_ascii() { 0.48 } else { 0.54 };
         pt * 0.3528 * base * if bold { 1.06 } else { 1.0 }
     };
-    let sheets = crate::mtk_layout::build_mtk_sheets(&work_doc, &m_fn);
+    let sheets = crate::mtk_layout::build_mtk_sheets(&work_doc, &crate::fonts::measure_glyph_mm);
     if !work_doc.redactions.is_empty() {
         crate::raster_ops::burn_redactions_permanent(&mut work_doc, &sheets, true, false);
     }
@@ -435,7 +435,7 @@ pub fn save_docx(doc: &DocumentState, path: &Path) -> Result<(), String> {
         let (cx, cy, ox, oy) = ((w_mm * 36000.0) as i64, (h_mm * 36000.0) as i64, (x_mm * 36000.0) as i64, (y_mm * 36000.0) as i64);
         let behind = if matches!(layer, ImageLayer::Underlay) { "1" } else { "0" };
         let wrap_xml = if matches!(layer, ImageLayer::InlineFlow) { "<wp:wrapSquare wrapText=\"bothSides\"/>" } else { "<wp:wrapNone/>" };
-        format!("<w:r><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" simplePos=\"0\" relativeHeight=\"251658240\" behindDoc=\"{behind}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"page\"><wp:posOffset>{ox}</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"page\"><wp:posOffset>{oy}</wp:posOffset></wp:positionV><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{wrap_xml}<wp:docPr id=\"{id}\" name=\"Pic{id}\" descr=\"mtk:{x_mm:.2}:{y_mm:.2}\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"{sch}/drawingml/2006/main\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic xmlns:a=\"{sch}/drawingml/2006/main\"><a:graphicData uri=\"{sch}/drawingml/2006/picture\"><pic:pic xmlns:pic=\"{sch}/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"Pic{id}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>")
+        format!("<w:r><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" simplePos=\"0\" relativeHeight=\"251658240\" behindDoc=\"{behind}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"page\"><wp:posOffset>{ox}</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"page\"><wp:posOffset>{oy}</wp:posOffset></wp:positionV><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{wrap_xml}<wp:docPr id=\"{id}\" name=\"Pic{id}\" descr=\"\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"{sch}/drawingml/2006/main\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic xmlns:a=\"{sch}/drawingml/2006/main\"><a:graphicData uri=\"{sch}/drawingml/2006/picture\"><pic:pic xmlns:pic=\"{sch}/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"Pic{id}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>")
     };
     let mut block_first_page: HashMap<usize, usize> = HashMap::new();
     for (si, sh) in sheets.iter().enumerate() {

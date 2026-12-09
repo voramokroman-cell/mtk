@@ -5,7 +5,7 @@ pub enum Lang {
     Ru,
 }
 
-impl Lang {
+impl Lang { pub fn detect_system() -> Self { for k in ["LC_ALL", "LC_MESSAGES", "LANG"] { if let Ok(v) = std::env::var(k) { let l = v.to_lowercase(); if l.starts_with("ru") || l.starts_with("be") || l.starts_with("kk") || l.starts_with("uk") { return Lang::Ru; } if !l.is_empty() && l != "c" && l != "posix" { return Lang::En; } } } #[cfg(target_os = "windows")] { if let Ok(o) = std::process::Command::new("powershell").args(["-NoProfile","-Command","(Get-WinSystemLocale).Name"]).output() { let s = String::from_utf8_lossy(&o.stdout).trim().to_lowercase(); if s.starts_with("ru") || s.starts_with("be") || s.starts_with("kk") || s.starts_with("uk") { return Lang::Ru; } } } Lang::En }
     pub fn pick<'a>(self, en: &'a str, ru: &'a str) -> &'a str {
         match self {
             Lang::En => en,

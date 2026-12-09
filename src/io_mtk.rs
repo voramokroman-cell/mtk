@@ -1,4 +1,4 @@
-﻿use crate::i18n::Lang;
+use crate::i18n::Lang;
 use crate::io_guard::decode_text_smart;
 use crate::model::{
     next_image_id, BlockRole, DocBlock, DocumentState, ImageBlock, ImageLayer, PageGeometry,
@@ -41,7 +41,7 @@ pub fn save_mtk(doc: &DocumentState, path: &Path) -> Result<(), String> {
                         esc(ofn)
                     )
                 }).collect();
-                lines.push(format!("P3|{}|{}|{:.2}|{}", al, rl, p.first_line_mm, segs.join("\t")));
+                let ps = p.pos_mm.map(|(x, y)| format!("{:.2},{:.2}", x, y)).unwrap_or_default(); lines.push(format!("P4|{}|{}|{:.2}|{}|{}|{}", al, rl, p.first_line_mm, p.page, ps, segs.join("\t")));
             }
             DocBlock::Table(tb) => {
                 let ws = tb.col_widths_mm.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(",");
@@ -99,7 +99,7 @@ pub fn open_mtk_bytes(bytes: &[u8], lang: Lang) -> Result<DocumentState, String>
     }
     doc.blocks.clear();
     for line in it {
-        if line.starts_with("P3|") || line.starts_with("P2|") {
+        if line.starts_with("P4|") { let p: Vec<&str> = line.splitn(7, '|').collect(); if p.len() == 7 { let align = match p[1] { "C" => TextAlign::Center, "R" => TextAlign::Right, "J" => TextAlign::Justify, _ => TextAlign::Left }; let role = if p[2] == "H" { BlockRole::Heading } else { BlockRole::Body }; let first_line_mm = p[3].parse::<f32>().unwrap_or(0.0).clamp(0.0, 50.0); let page = p[4].parse::<usize>().unwrap_or(0); let pos_mm = p[5].split_once(',').and_then(|(xs, ys)| Some((xs.parse().ok()?, ys.parse().ok()?))); doc.blocks.push(DocBlock::Para(Paragraph { runs: parse_runs_str(p[6]), align, role, first_line_mm, left_indent_mm: 0.0, pos_mm, page })); } continue; } if line.starts_with("P3|") || line.starts_with("P2|") {
             let p: Vec<&str> = line.splitn(5, '|').collect();
             if p.len() == 5 {
                 let align = match p.get(1).copied() {
@@ -250,7 +250,7 @@ fn esc(s: &str) -> String {
 }
 
 fn unesc(s: &str) -> String {
-    s.replace("\\p", "|").replace("\\s", ";").replace("\\t", "\t").replace("\\n", "\n").replace("\\\\", "\\")
+    let mut o = String::with_capacity(s.len()); let mut it = s.chars(); while let Some(ch) = it.next() { if ch == '\\' { match it.next() { Some('p') => o.push('|'), Some('s') => o.push(';'), Some('t') => o.push('\t'), Some('n') => o.push('\n'), Some('\\') => o.push('\\'), Some(x) => { o.push('\\'); o.push(x); }, None => o.push('\\') } } else { o.push(ch); } } o
 }
 
 fn b64_enc(d: &[u8]) -> String {
