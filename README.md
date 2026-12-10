@@ -1,7 +1,5 @@
 # Mtk — Local-First Document Reader, X-Ray Sanitizer & Redaction Suite
 
-![Rust](https://shields.io) ![Zero Telemetry](https://shields.io) ![Size](https://shields.io) ![License](https://shields.io)
-
 **Mtk** is an ultra-lightweight (~3.7 MB on Windows, ~7.5 MB on Linux), single-binary desktop tool written in pure Rust (egui / eframe). It opens documents in a safe read-only layer scanner, reveals hidden text and metadata, applies stamps/signatures, permanently burns sensitive data, and formats documents to GOST / ISO / APA standards — with zero internet access and zero telemetry.
 <img width="1318" height="871" alt="hub" src="https://github.com/user-attachments/assets/18f6e338-abe7-4351-8f57-6a742b143a95" />
 ---
